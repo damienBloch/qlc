@@ -41,13 +41,11 @@ generic_param = place [ ":" device ] | ident [ ":" bounds ]
 device        = type | bounds
 generic_arg   = place | type
 
-fn_decl       = [ distributed ] "fn" ident [ generic_params ] [ distributed ]
-                "(" [ params ] ")" [ "->" type ] [ where_clause ] block
+fn_decl       = "fn" ident [ generic_params ] [ distributed ]
+                "(" [ params ] ")" [ "->" type ] block
 narrow_block  = distributed block
 device_op     = place "." ident "(" [ args ] ")"
 projection    = expr "@" ident
-where_clause  = "where" link_bound { "," link_bound }
-link_bound    = ident ":" "Link" "[" place "," place "]"
 ```
 
 - `@{a, b}` is a set: the same thing at every listed place.
@@ -59,16 +57,10 @@ link_bound    = ident ":" "Link" "[" place "," place "]"
   one a name is.
 - A place is listed at most once in `@{...}`, in `@(...)` and in a generic
   argument list (section 6.1).
-- A `fn_decl` uses at most one of its two `distributed` slots. The prefix slot
-  (decorator style, on the line above or the same line) is allowed only when
-  all its places are already in scope. The slot after the generic list is
-  always allowed.
+- In a `fn_decl`, the places the function runs on come after the generic list:
 
 ```
-@det
-fn atom(t: Time) -> Bool { ... }            // prefix slot
-
-fn bright[@p: Arith]@p(n: Int) -> Bool      // slot after generics
+fn bright[@p: Arith]@p(n: Int) -> Bool
 ```
 
 ## 3. Values
@@ -95,8 +87,7 @@ struct Point { x: Float, y: Float }
 ```
 
 **Placed.** Every field has a place (a field whose type is already placed
-counts). The places come from the struct's own generic list or from an
-enclosing generic module.
+counts). The places come from the struct's own generic list.
 
 ```
 struct Pair[@p, @q, T] {
@@ -122,21 +113,21 @@ struct Pair[@p, @q, T] {
 ### 5.1 Where a function runs
 
 ```
-fn main() { ... }                         // host
-fn atom@det(t: Time) -> Bool { ... }      // one place
-fn shot@(seq, det)(max: Int) -> Shot      // distributed over two places
+fn main() { ... }                                   // host
+fn atom[@det]@det(t: Time) -> Bool { ... }          // one place
+fn shot[@seq, @det]@(seq, det)(max: Int) -> Bool    // distributed over two places
 ```
 
 - A function runs where its `@` says.
-- A function with no `@` runs on the host. Nothing is inherited from a module
-  or from the function's generic parameters.
+- A function with no `@` runs on the host. Nothing is inherited from the
+  function's generic parameters.
 - A function may be generic in a place without running on it.
 
 ### 5.2 Function types
 
 ```
 fn@det(Time) -> Bool
-fn@(a, c)(Int) -> Shot
+fn@(a, c)(Int) -> Shot[@a, @c]
 ```
 
 The place after `fn` says where the function runs. A postfix place on the whole
@@ -167,7 +158,7 @@ Defaults, all readable from the function's own header:
 
 ```
 struct Pair[@p, @q, T] { ... }
-fn ping[@p: Pulser, @q: Pulser]@(p, q)(n: Int) where l: Link[@p, @q]
+fn ping[@p: Pulser, @q: Pulser]@(p, q)(l: Link[@p, @q], n: Int)
 fn echo[T: Arith, @p: T, @q: T]@(p, q)(n: Int)
 ```
 
@@ -222,8 +213,6 @@ for library code.
 - At the outermost host call no place parameter is in scope. The place
   arguments are then fresh roles, one for each place parameter
   (section 13, item 4).
-- The rule covers every place parameter in scope: those of the item and those
-  of an enclosing generic module.
 - `host` cannot be a place argument **(open)**. So a place parameter is never
   `host`.
 
@@ -240,36 +229,7 @@ would be wrong.
 Distinctness is about roles. Two distinct places can still be played by the
 same hardware (section 10).
 
-### 6.2 Generic modules
-
-```
-mod tweezer[@seq: Pulser, @det: Counter]
-  where l: Link[@det, @seq]
-{
-  struct Shot { tries: Int@seq, counts: Int@det }
-
-  @det
-  fn atom(t: Time) -> Bool { ... }
-
-  @(seq, det)
-  fn shot(max: Int) -> Shot { ... }
-}
-```
-
-- The module introduces places once for the items inside it. Places are thus
-  declared before any signature that uses them, and the prefix `@` slot can
-  refer to them.
-- A module has no places of its own. Being generic in `@seq` says nothing about
-  where its functions run; each function states that itself.
-- Items inside refer to each other by name with no place arguments.
-- An item inside can have its own place parameters. They are distinct from the
-  places of the module (section 6.1).
-- From outside, arguments go on the module: `tweezer[@a, @c].shot`.
-- Semantics **(open)**: sugar. The header's parameters are added to each item
-  and passed between siblings automatically, so the compiler has a single
-  generics mechanism.
-
-### 6.3 Device types and device interfaces
+### 6.2 Device types and device interfaces
 
 ```
 interface Pulser: Branch {
@@ -294,7 +254,8 @@ interface Counter: Branch {
 
 ## 7. Links and crossings
 
-- A link is declared in a `where` clause: `where l: Link[@det, @seq]` **(open)**.
+- A link is a value of type `Link[@s, @t]`. A function receives it as an
+  ordinary parameter: `l: Link[@det, @seq]` **(open)**.
 - A crossing is a call of the link: `l(x)`. It is the only way knowledge moves
   between places.
 - `l(x)` requires `det` to know `x`, and returns `x` known additionally on `seq`.
@@ -316,7 +277,7 @@ interface Counter: Branch {
 | 6 | Assignment `x = e` | requires `K(e) ⊇ K(x)` |
 | 7 | `if c`, `while c`, `match c` | every place that acts in the body must be in `K(c)` and satisfy `Branch` |
 | 8 | Field access `s.f` | `K` = place of the field |
-| 9 | Call `g(args)` | the places `g` runs on must be a subset of `C`; the place arguments of `g` must be pairwise different and each must have the device type of its parameter (section 6.1); each argument must be known wherever its parameter requires; bounds and link constraints of `g` must hold |
+| 9 | Call `g(args)` | the places `g` runs on must be a subset of `C`; the place arguments of `g` must be pairwise different and each must have the device type of its parameter (section 6.1); each argument must be known wherever its parameter requires; bounds of `g` must hold |
 | 10 | Narrowing `@x { }` | `x ⊆ C`; inside, the context is `x`; other places rest for the block's duration |
 
 A place *acts* in a region if the region contains a device operation on it, a
@@ -336,7 +297,7 @@ crossing that starts or ends on it, or a call to a function that runs on it.
 - Host code cannot call a device function. It can only take its parts
   (section 9) and pass them to library code (section 10).
 - A function generic in the single place it runs on (for example
-  `util[@p].bright`) gets `@p` inferred from the places of its arguments. If the
+  `bright[@p]`) gets `@p` inferred from the places of its arguments. If the
   arguments are shared on a set `S`, each place in `S` runs its own instance and
   the result is known on `S`.
 
@@ -354,7 +315,9 @@ ping[@a, @b]@a    // after instantiation
 - A distributed function value carries one compiled part per place, so
   projection of a binding is a field selection and works for functions chosen
   at run time. Projection itself happens at compilation.
-- Type of a part: `shot@det : fn@det(max: Int) -> Shot@det`.
+- Type of a part, for
+  `fn shot[@seq, @det]@(seq, det)(max: Int) -> Shot[@seq, @det]`:
+  `shot@det : fn@det(max: Int) -> Shot[@seq, @det]@det`.
   - Shared parameters stay, known on `det` only.
   - Parameters known only elsewhere disappear.
   - The result is restricted to `det` (section 4).
@@ -377,9 +340,11 @@ For such a library, the language provides so far:
   distributed function and project it:
 
 ```
-fn parts[@a: Pulser, @c: Counter](f: fn@(a, c)(Int) -> Shot) {
-  let pa = f@a;      // fn@a(Int) -> Shot@a
-  let pc = f@c;      // fn@c(Int) -> Shot@c
+fn parts[@a: Pulser, @c: Counter](
+  f: fn@(a, c)(Link[@c, @a], Int) -> Shot[@a, @c],
+) {
+  let pa = f@a;      // the part of f on a
+  let pc = f@c;      // the part of f on c
 }
 ```
 
@@ -394,7 +359,7 @@ Not checked by the language:
 - which hardware plays a role;
 - whether two places are played by the same hardware;
 - whether every part is sent to the hardware exactly once;
-- whether the hardware satisfies the link constraints.
+- whether the hardware has the links that the code uses.
 
 Library code can check these at run time. What the language still lacks for
 such a library is listed in section 13, item 6.
@@ -417,35 +382,32 @@ no overloading by place.
 ## 12. Example
 
 ```
-mod tweezer[@seq: Pulser, @det: Counter]
-  where l: Link[@det, @seq]
-{
-  struct Shot {
-    tries:  Int@seq,
-    counts: Int@det,
+struct Shot[@seq, @det] {
+  tries:  Int@seq,
+  counts: Int@det,
+}
+
+fn atom[@det: Counter]@det(t: Time) -> Bool {
+  @det.count(t) > 12
+}
+
+fn shot[@seq: Pulser, @det: Counter]@(seq, det)(
+  l: Link[@det, @seq],
+  max: Int,
+) -> Shot[@seq, @det] {
+  let mut tries = 0;             // Int@{seq, det}
+  let mut have = false;          // Bool@{seq, det}
+
+  while !have && tries < max {   // condition known by both
+    @seq.pulse(mot, 5ms);        // det rests
+    let ok = atom[@det](20us);   // Bool@det, seq rests
+    have = l(ok);                // Bool@{seq, det}
+    tries = tries + 1;
   }
 
-  @det
-  fn atom(t: Time) -> Bool {
-    @det.count(t) > 12
-  }
-
-  @(seq, det)
-  fn shot(max: Int) -> Shot {
-    let mut tries = 0;             // Int@{seq, det}
-    let mut have = false;          // Bool@{seq, det}
-
-    while !have && tries < max {   // condition known by both
-      @seq.pulse(mot, 5ms);        // det rests
-      let ok = atom(20us);         // Bool@det, seq rests
-      have = l(ok);                // Bool@{seq, det}
-      tries = tries + 1;
-    }
-
-    @seq.pulse(probe_beam, 10us);
-    let c = @det.count(50us);      // Int@det
-    Shot { tries: tries, counts: c }
-  }
+  @seq.pulse(probe_beam, 10us);
+  let c = @det.count(50us);      // Int@det
+  Shot { tries: tries, counts: c }
 }
 ```
 
@@ -454,7 +416,7 @@ any place-generic host function:
 
 ```
 fn main() {
-  parts(tweezer.shot);   // seq and det are fresh roles (section 13, item 4)
+  parts(shot);   // seq and det are fresh roles (section 13, item 4)
 }
 ```
 
@@ -465,7 +427,7 @@ let n = @det.count(20us);
 if n > 12 { @seq.pulse(mot, 1ms); }
 // rule 7: seq acts in a branch on `n`, which only det knows
 
-let s = shot(5);
+let s = shot(l, 5);
 s.tries + s.counts
 // rule 3: no place knows both operands
 ```
@@ -477,18 +439,17 @@ shared because the condition is shared and the crossing has a fixed latency.
 
 1. **Device-operation receiver.** `@seq.pulse(...)` versus a bare name in
    receiver position.
-2. **Link spelling.** `where l: Link[@s, @t]` with a named link; whether there is
-   at most one link per ordered pair of places; latency as a constant of the
-   link type.
-3. **Generic module semantics.** Sugar over item generics (proposed) versus a
-   module that alone is generic; spelling of a named instance
-   (`mod p = tweezer[@a, @c];`).
+2. **Links.** A link as an ordinary parameter `l: Link[@s, @t]`; where a link
+   value comes from; how a link parameter appears in the type of a part;
+   whether there is at most one link per ordered pair of places; latency as a constant of the link type.
+3. **Matching of generic arguments.** Section 6.1 matches arguments per sort.
+   The other option is one positional list, with a way to skip an inferred
+   argument.
 4. **Roles at the outermost host call.** A host function with no place
-   parameters can pass a place-generic function such as `tweezer.shot` to a
+   parameters can pass a place-generic function such as `shot` to a
    place-generic host function. The places of both are unified but never bound
    to anything concrete. They are treated as fresh roles, pairwise distinct;
-   how link constraints on them are discharged at run time needs a precise
-   rule.
+   how host code gets a link between them needs a precise rule.
 5. **Results on the host.** The type under which a placed result such as `Shot`
    is gathered and returned to host code.
 6. **Support for library code.** A library that sends parts to hardware needs
@@ -515,9 +476,6 @@ shared because the condition is shared and the crossing has a fixed latency.
 12. **Device type parameters.** How a type parameter is declared to be a
     device type, so that `@p: Int` is rejected. One option is a root interface
     that every device interface extends.
-13. **Matching of generic arguments.** Section 6.1 matches arguments per sort.
-    The other option is one positional list, with a way to skip an inferred
-    argument.
 
 ## 14. Rejected alternatives
 
@@ -528,6 +486,11 @@ shared because the condition is shared and the crossing has a fixed latency.
 - A default where a function runs on the place parameters it declares.
 - Groups of functions inheriting a place from an enclosing `@ { }`.
 - A trailing clause `fn atom() -> R on det`.
+- A prefix slot for the places of a function, as `@det fn atom()`. One slot,
+  after the generic list, is enough.
+- `where` clauses, which only declared links. A link is a parameter.
+- Modules generic in places, as `mod tweezer[@seq, @det] { ... }`. Each item
+  declares its own place parameters.
 - Static `place` declarations.
 - Handles as a language concept, such as a built-in type `Handle[@a]`. A value
   that refers to hardware is defined by a library.
