@@ -1,6 +1,6 @@
 # Place system: specification (draft)
 
-Status: design draft, 2026-11-20.
+Status: design draft, 2026-12-06.
 
 This document specifies where values are known, where code runs, and how one
 multi-device function is split into per-device parts. Timeline constructs
@@ -14,7 +14,7 @@ collected in section 13.
 
 | Term | Meaning |
 |---|---|
-| Place | A static name for a participant, written `@name`. It is a role, not a physical device. |
+| Place | A static name for a participant, written `@name`. It is a role, not a physical device. Two different place names in the same scope denote different places. |
 | `host` | Built-in place. Top-level code with no place annotation belongs to it. |
 | Device type | User-defined interface (`Pulser`, `Counter`) listing the operations a device offers. Used as a bound on a place and as the type of a host handle. |
 | Handle | Ordinary host value of a device type, referring to physical hardware. Never written with `@`. |
@@ -23,7 +23,8 @@ collected in section 13.
 
 Two syntactic families never mix:
 
-- `[...]` declares and passes generic parameters (places and types).
+- `[...]` declares and passes generic parameters. There are two sorts: places
+  and types.
 - `@` marks everything that concerns places.
 
 ## 2. Syntax
@@ -52,6 +53,8 @@ link_bound    = ident ":" "Link" "[" place "," place "]"
 - `@(a, b)` is an ordered tuple: one thing with a different part at each place.
 - With one place the two coincide: `@a`.
 - In a generic list, places come before type parameters.
+- A place is listed at most once in `@{...}`, in `@(...)` and in a generic
+  argument list (section 6.1).
 - A `fn_decl` uses at most one of its two `distributed` slots. The prefix slot
   (decorator style, on the line above or the same line) is allowed only when
   all its places are already in scope. The slot after the generic list is
@@ -102,6 +105,8 @@ struct Pair[@p, @q, T] {
 - Place arguments of a placed struct are always written in full. There is no
   positional elision. Use a type alias to avoid repetition:
   `type Counts = Pair[@seq, @det, Int];`
+- The place arguments are pairwise different (section 6.1), so
+  `Pair[@a, @a, Int]` is rejected.
 - For any type, `knows(T)` is the intersection of the places of its leaves and
   `spans(T)` is their union. A value can be computed with or branched on only
   by places in `knows`.
@@ -161,8 +166,43 @@ struct Pair[@p, @q, T] { ... }
 fn ping[@p: Pulser, @q: Pulser]@(p, q)(n: Int) where l: Link[@p, @q]
 ```
 
+A generic parameter is of one of two sorts: a place or a type. The sigil marks
+a place. Both sorts use the same list and the same way to pass arguments. Place
+arguments are inferred in the place pass (section 11).
+
 A bound on a place is a device type or capability interface. A bound is
-optional; the sigil alone marks the parameter as a place.
+optional.
+
+**Distinctness.** All place parameters in scope are pairwise distinct places.
+
+- Inside the item, two place parameters are never the same place.
+- At each use, the place arguments are pairwise different. `ping[@a, @b]` is
+  accepted. `ping[@a, @a]` is rejected.
+- The rule applies after inference. An inference that gives the same place to
+  two place parameters is rejected.
+- A written place argument is a name, so this check compares names. The names
+  are place parameters in scope at the use, and these are distinct by the same
+  rule. Nothing is written in the signature.
+- At the outermost host call no place parameter is in scope. The place
+  arguments are then fresh roles, one for each place parameter
+  (section 13, item 4).
+- The rule covers every place parameter in scope: those of the item and those
+  of an enclosing generic module.
+- `host` cannot be a place argument **(open)**. So a place parameter is never
+  `host`.
+
+The rule is needed where the meaning depends on a place not being another
+place:
+
+- A part drops the parameters known only elsewhere (section 9).
+- `S@p` keeps only the fields known on `p` (section 4).
+- The other places rest during a narrowing block (section 8, rule 10).
+
+For example, with `p = q` the type of `f@p` computed from the header of `f`
+would be wrong.
+
+Distinctness is about roles. Two distinct places can still receive the same
+handle on the host (section 10).
 
 ### 6.2 Generic modules
 
@@ -186,6 +226,8 @@ mod tweezer[@seq: Pulser, @det: Counter]
 - A module has no places of its own. Being generic in `@seq` says nothing about
   where its functions run; each function states that itself.
 - Items inside refer to each other by name with no place arguments.
+- An item inside can have its own place parameters. They are distinct from the
+  places of the module (section 6.1).
 - From outside, arguments go on the module: `tweezer[@a, @c].shot`.
 - Semantics **(open)**: sugar. The header's parameters are added to each item
   and passed between siblings automatically, so the compiler has a single
@@ -231,7 +273,7 @@ interface Counter: Branch {
 | 6 | Assignment `x = e` | requires `K(e) ⊇ K(x)` |
 | 7 | `if c`, `while c`, `match c` | every place that acts in the body must be in `K(c)` and satisfy `Branch` |
 | 8 | Field access `s.f` | `K` = place of the field |
-| 9 | Call `g(args)` | the places `g` runs on must be a subset of `C` and pairwise distinct; each argument must be known wherever its parameter requires; bounds and link constraints of `g` must hold |
+| 9 | Call `g(args)` | the places `g` runs on must be a subset of `C`; the place arguments of `g` must be pairwise different (section 6.1); each argument must be known wherever its parameter requires; bounds and link constraints of `g` must hold |
 | 10 | Narrowing `@x { }` | `x ⊆ C`; inside, the context is `x`; other places rest for the block's duration |
 
 A place *acts* in a region if the region contains a device operation on it, a
@@ -302,8 +344,9 @@ fn run[@a: Pulser, @c: Counter](
 **Checked:** `load` accepts a part only if its place has the handle's device
 type, so `hc.load(f@a)` is a type error.
 
-**Not checked:** which of two same-typed roles a handle receives, and whether
-every part is loaded exactly once before `start`. Both are confined to glue.
+**Not checked:** which of two same-typed roles a handle receives, whether two
+places receive the same handle, and whether every part is loaded exactly once
+before `start`. All three are confined to glue.
 
 On the host, `@` appears only in generic lists, in types, and in projections.
 Link constraints cannot be verified against handles statically; the glue checks
@@ -313,7 +356,8 @@ or establishes the connection at run time.
 
 1. Name resolution.
 2. Type checking, with places ignored (`Int@a` and `Int@b` are both `Int`).
-3. Place pass: apply defaults, infer `K` and place arguments, check section 8.
+3. Place pass: apply defaults, infer `K` and place arguments, check section 8
+   and the distinctness of place arguments (section 6.1).
 4. Projection.
 5. Lowering per device type.
 
@@ -390,8 +434,8 @@ shared because the condition is shared and the crossing has a fixed latency.
    (`mod p = tweezer[@a, @c];`).
 4. **Roles at the outermost host call.** In `run(tweezer.shot, ha, hc, 5)` the
    places of `run` and of `tweezer` are unified but never bound to anything
-   concrete. They are treated as fresh roles; how link constraints on them are
-   discharged at run time needs a precise rule.
+   concrete. They are treated as fresh roles, pairwise distinct; how link
+   constraints on them are discharged at run time needs a precise rule.
 5. **Results on the host.** The type under which a placed result such as `Shot`
    is gathered and returned to host code.
 6. **A general `run`.** One `run` for any number of devices and any result type
@@ -402,6 +446,14 @@ shared because the condition is shared and the crossing has a fixed latency.
 9. **Implicit receiver.** A bare `count(t)` inside `fn atom@det` standing for
    `@det.count(t)`. Deferred; compatible with section 11 since the header is
    syntactic.
+10. **`host` as a place argument.** Forbidden for now (section 6.1). An
+    unbounded `[@p]` could accept it. Then `p` must also differ from `host`
+    wherever the item uses `host`.
+11. **Equal places.** Letting an item accept the same place for two of its
+    place parameters, for example `Pair[@a, @a, Int]`. The rules that ask
+    whether two places differ would then need an explicit `p != q` fact.
+    This would be an opt-out for one item; distinctness stays the default
+    (section 14). Deferred until a program needs it.
 
 ## 14. Rejected alternatives
 
@@ -414,3 +466,10 @@ shared because the condition is shared and the crossing has a fixed latency.
 - A trailing clause `fn atom() -> R on det`.
 - `Handle[@a]` as the handle type, and static `place` declarations.
 - Resolution that depends on the enclosing places.
+- Places as ordinary type parameters bounded by a device interface
+  (`[P: Pulser]`). The bound would carry rules that no other bound has, such as
+  distinctness, with no visible marker.
+- Places as ordinary variables. Types would depend on variables, and the
+  compiler cannot always see that two variables hold the same place.
+- An explicit `p != q` constraint as the default, in place of implicit
+  distinctness. Almost every item with two places would need one.

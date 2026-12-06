@@ -74,6 +74,7 @@ fn main@host() { ... }              // runs on host; the same as `fn main()`
 
 - `[@a, @b]` declares the **place parameters** of the function.
   Two place parameters of a function cannot have the same name.
+  Two place parameters are always different places.
 - `@a` or `@(a, b)` gives the places the function **runs on**. A place cannot be listed twice.
 - In the places a function runs on, a name refers to a place parameter of the function.
   Otherwise, `host` refers to the built-in place `host`, the computer that runs qlc.
