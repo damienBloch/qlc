@@ -1,5 +1,3 @@
-Create the file ~/.claude/agents/implementer.md with exactly this content:
-
 ---
 name: implementer
 description: Implements a fully specified plan. Use for all code changes once the design is agreed.
