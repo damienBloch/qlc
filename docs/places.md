@@ -16,8 +16,7 @@ collected in section 13.
 |---|---|
 | Place | A static name for a participant, written `@name`. It is a role, not a physical device. Two different place names in the same scope denote different places. |
 | `host` | Built-in place. Top-level code with no place annotation belongs to it. |
-| Device type | User-defined interface (`Pulser`, `Counter`) listing the operations a device offers. Used as a bound on a place and as the type of a host handle. |
-| Handle | Ordinary host value of a device type, referring to physical hardware. Never written with `@`. |
+| Device type | User-defined interface (`Pulser`, `Counter`) listing the operations a device offers. Used only as a bound on a place; it is not a type of values. |
 | Context | Inside a body, the places named by the nearest enclosing `@`: the function header or a `@x { }` block. In a host function it is `{host}`. |
 | Part | The projection of a function onto one of its places. |
 
@@ -201,8 +200,8 @@ place:
 For example, with `p = q` the type of `f@p` computed from the header of `f`
 would be wrong.
 
-Distinctness is about roles. Two distinct places can still receive the same
-handle on the host (section 10).
+Distinctness is about roles. Two distinct places can still be played by the
+same hardware (section 10).
 
 ### 6.2 Generic modules
 
@@ -291,7 +290,7 @@ crossing that starts or ends on it, or a call to a function that runs on it.
 
 - Device code cannot call a host function.
 - Host code cannot call a device function. It can only take its parts
-  (section 9) and hand them to glue (section 10).
+  (section 9) and pass them to library code (section 10).
 - A function generic in the single place it runs on (for example
   `util[@p].bright`) gets `@p` inferred from the places of its arguments. If the
   arguments are shared on a set `S`, each place in `S` runs its own instance and
@@ -321,36 +320,40 @@ ping[@a, @b]@a    // after instantiation
 
 ## 10. Host side
 
-- A handle is an ordinary variable of a device type. It never carries `@`.
-- The same device type bounds a place (`@a: Pulser`) and types a handle
-  (`ha: Pulser`).
-- Places are never concrete. Which hardware plays a role is decided at run time,
-  by loading a part onto a handle.
-- `run` is a library function, not an intrinsic:
+Places are never concrete. The language does not define which hardware plays a
+role. Library code decides this at run time, and sends each part to its
+hardware. The back end gives only the primitive that sends one part
+(section 13, item 6). A value that refers to hardware is an ordinary value, of
+a type that the library defines.
+
+For such a library, the language provides so far:
+
+- A part is a host value (section 9).
+- Host code can be generic in places. So a library function can take a
+  distributed function and project it:
 
 ```
-fn run[@a: Pulser, @c: Counter](
-  f:  fn@(a, c)(Int) -> Shot,
-  ha: Pulser,
-  hc: Counter,
-  n:  Int,
-) {
-  ha.load(f@a);
-  hc.load(f@c);
-  start(ha, hc, n);
+fn parts[@a: Pulser, @c: Counter](f: fn@(a, c)(Int) -> Shot) {
+  let pa = f@a;      // fn@a(Int) -> Shot@a
+  let pc = f@c;      // fn@c(Int) -> Shot@c
 }
 ```
 
-**Checked:** `load` accepts a part only if its place has the handle's device
-type, so `hc.load(f@a)` is a type error.
-
-**Not checked:** which of two same-typed roles a handle receives, whether two
-places receive the same handle, and whether every part is loaded exactly once
-before `start`. All three are confined to glue.
+- A bound on a place parameter restricts the parts that a function accepts.
+  A function that takes a part on `@p: Counter` rejects `f@a` above, because
+  `a` is a `Pulser`.
 
 On the host, `@` appears only in generic lists, in types, and in projections.
-Link constraints cannot be verified against handles statically; the glue checks
-or establishes the connection at run time.
+
+Not checked by the language:
+
+- which hardware plays a role;
+- whether two places are played by the same hardware;
+- whether every part is sent to the hardware exactly once;
+- whether the hardware satisfies the link constraints.
+
+Library code can check these at run time. What the language still lacks for
+such a library is listed in section 13, item 6.
 
 ## 11. Compiler passes
 
@@ -399,11 +402,14 @@ mod tweezer[@seq: Pulser, @det: Counter]
     Shot { tries: tries, counts: c }
   }
 }
+```
 
+Host code passes `shot` to library code (section 10). Here `parts` stands for
+any place-generic host function:
+
+```
 fn main() {
-  let ha = open_pulser("pulser0");
-  let hc = open_counter("counter0");
-  run(tweezer.shot, ha, hc, 5);
+  parts(tweezer.shot);   // seq and det are fresh roles (section 13, item 4)
 }
 ```
 
@@ -432,14 +438,20 @@ shared because the condition is shared and the crossing has a fixed latency.
 3. **Generic module semantics.** Sugar over item generics (proposed) versus a
    module that alone is generic; spelling of a named instance
    (`mod p = tweezer[@a, @c];`).
-4. **Roles at the outermost host call.** In `run(tweezer.shot, ha, hc, 5)` the
-   places of `run` and of `tweezer` are unified but never bound to anything
-   concrete. They are treated as fresh roles, pairwise distinct; how link
-   constraints on them are discharged at run time needs a precise rule.
+4. **Roles at the outermost host call.** A host function with no place
+   parameters can pass a place-generic function such as `tweezer.shot` to a
+   place-generic host function. The places of both are unified but never bound
+   to anything concrete. They are treated as fresh roles, pairwise distinct;
+   how link constraints on them are discharged at run time needs a precise
+   rule.
 5. **Results on the host.** The type under which a placed result such as `Shot`
    is gathered and returned to host code.
-6. **A general `run`.** One `run` for any number of devices and any result type
-   needs variadic place lists and a type parameter that takes places.
+6. **Support for library code.** A library that sends parts to hardware needs
+   three things that are not specified yet:
+   - a type for a part on place `p`, for any signature;
+   - variadic place lists and a type parameter that takes places, to work for
+     any number of devices and any result type;
+   - one primitive per device type that sends a part to the hardware.
 7. **Kinds of type parameters.** Whether `T` in `Pair[@p, @q, T]` is place-free
    (used as `T@p`) or placed (used bare), and how that is declared.
 8. **Shared function types.** Whether `fn@{a, b}` is needed as a written type.
@@ -464,7 +476,10 @@ shared because the condition is shared and the crossing has a fixed latency.
 - A default where a function runs on the place parameters it declares.
 - Groups of functions inheriting a place from an enclosing `@ { }`.
 - A trailing clause `fn atom() -> R on det`.
-- `Handle[@a]` as the handle type, and static `place` declarations.
+- Static `place` declarations.
+- Handles as a language concept, either as a type `Handle[@a]` or as a device
+  type used as the type of a value. A value that refers to hardware is defined
+  by a library.
 - Resolution that depends on the enclosing places.
 - Places as ordinary type parameters bounded by a device interface
   (`[P: Pulser]`). The bound would carry rules that no other bound has, such as
