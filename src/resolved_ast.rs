@@ -4,16 +4,15 @@
 //! function names are unique, the `main` function exists,
 //! and each variable is defined before it is used.
 //! Variables are referred to by a [`VariableId`] instead of their name.
-//! Places are referred to by a [`Place`] instead of their name.
+//! A place in a [`Expression::NewThread`] is referred to by a [`LocatedPlaceId`] instead of its name.
 //!
 //! The body of each function follows these rules about variables:
 //!
 //! 1. each [`VariableId`] is smaller than the number of variables of the function;
 //! 2. each variable is set by exactly one `let`;
 //! 3. each variable is set before it is read.
-//!
-//! A [`Place`] in a [`Expression::NewThread`] refers to the header of the function it names,
-//! not to the function that contains the expression.
+
+use std::collections::HashSet;
 
 pub struct Program {
     functions: Vec<Function>,
@@ -55,8 +54,7 @@ impl Program {
 /// A function whose body follows the rules about variables of the module documentation.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Function {
-    name: String,
-    places: FunctionPlaces,
+    header: Header,
     body: Vec<Statement>,
     /// The name of each variable, indexed by its [`VariableId`].
     /// Several variables can have the same name.
@@ -66,27 +64,17 @@ pub struct Function {
 impl Function {
     /// Creates a function whose variables have the names `variable_names`.
     /// Panics if `body` does not follow the rules about variables of the module documentation.
-    pub fn new(
-        name: String,
-        places: FunctionPlaces,
-        body: Vec<Statement>,
-        variable_names: Vec<String>,
-    ) -> Self {
+    pub fn new(header: Header, body: Vec<Statement>, variable_names: Vec<String>) -> Self {
         check_variables(&body, variable_names.len());
         Function {
-            name,
-            places,
+            header,
             body,
             variable_names,
         }
     }
 
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    pub fn places(&self) -> &FunctionPlaces {
-        &self.places
+    pub fn header(&self) -> &Header {
+        &self.header
     }
 
     pub fn body(&self) -> &[Statement] {
@@ -104,9 +92,76 @@ impl Function {
         self.variable_names.len()
     }
 
-    /// Returns the name, the places, the body and the names of the variables of the function.
-    pub fn into_parts(self) -> (String, FunctionPlaces, Vec<Statement>, Vec<String>) {
-        (self.name, self.places, self.body, self.variable_names)
+    /// Returns the header, the body and the names of the variables of the function.
+    pub fn into_parts(self) -> (Header, Vec<Statement>, Vec<String>) {
+        (self.header, self.body, self.variable_names)
+    }
+}
+
+/// The header of a function: what another function needs to know to use it.
+///
+/// It follows these rules:
+///
+/// 1. the function is located on at least one place;
+/// 2. no name is declared twice, in one list or across the generic parameters and the places.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Header {
+    name: String,
+    /// The generic parameters of the function.
+    /// For now each one is a place that the function mentions but does not run on, given by its name.
+    generic_params: Vec<String>,
+    /// The places the function runs on, indexed by their [`LocatedPlaceId`].
+    located_on: Vec<LocatedPlace>,
+}
+
+impl Header {
+    /// Panics if the arguments do not follow the rules of [`Header`].
+    pub fn new(name: String, generic_params: Vec<String>, located_on: Vec<LocatedPlace>) -> Self {
+        assert!(
+            !located_on.is_empty(),
+            "a function should be located on at least one place"
+        );
+        let mut names = HashSet::new();
+        let all_names = generic_params
+            .iter()
+            .chain(located_on.iter().map(|place| &place.name));
+        for declared in all_names {
+            assert!(
+                names.insert(declared.as_str()),
+                "a header should not declare a name twice"
+            );
+        }
+        Header {
+            name,
+            generic_params,
+            located_on,
+        }
+    }
+
+    /// The header of a function named `name` with no generic parameters, located on [`LocatedPlace::host`].
+    pub fn on_host(name: String) -> Self {
+        Header::new(name, vec![], vec![LocatedPlace::host()])
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The generic parameters of the function.
+    pub fn generic_params(&self) -> &[String] {
+        &self.generic_params
+    }
+
+    /// The places the function runs on, indexed by their [`LocatedPlaceId`].
+    pub fn located_on(&self) -> &[LocatedPlace] {
+        &self.located_on
+    }
+
+    /// The place `id`. Panics if the function is not located on such a place.
+    pub fn located_place(&self, id: LocatedPlaceId) -> &LocatedPlace {
+        self.located_on
+            .get(id.0)
+            .expect("a located place id should refer to a place the function is located on")
     }
 }
 
@@ -135,81 +190,39 @@ pub enum Expression {
     NewSimDevice,
     /// Creates a thread that runs the part of `function` on `place`.
     ///
-    /// `place` is one of the places `function` runs on,
-    /// so a [`PlaceParameterId`] in it is a place parameter of `function`,
-    /// not of the function that contains the expression.
-    NewThread { function: FunctionId, place: Place },
-}
-
-/// The place parameters of a function and the places it runs on.
-///
-/// It follows these rules:
-///
-/// 1. the function runs on at least one place;
-/// 2. no place is listed twice;
-/// 3. each [`PlaceParameterId`] is smaller than the number of place parameters.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FunctionPlaces {
-    /// The name of each place parameter, without the `@`, indexed by its [`PlaceParameterId`].
-    parameter_names: Vec<String>,
-    /// The places the function runs on.
-    run_on: Vec<Place>,
-}
-
-impl FunctionPlaces {
-    /// Panics if `run_on` does not follow the rules of [`FunctionPlaces`].
-    pub fn new(parameter_names: Vec<String>, run_on: Vec<Place>) -> Self {
-        assert!(
-            !run_on.is_empty(),
-            "a function should run on at least one place"
-        );
-        for (index, place) in run_on.iter().enumerate() {
-            assert!(
-                !run_on[..index].contains(place),
-                "a function should not run twice on the same place"
-            );
-            if let Place::Parameter(parameter) = place {
-                assert!(
-                    parameter.0 < parameter_names.len(),
-                    "place parameter id should be smaller than the number of place parameters"
-                );
-            }
-        }
-        FunctionPlaces {
-            parameter_names,
-            run_on,
-        }
-    }
-
-    /// No place parameters, and runs on `host` only.
-    pub fn host() -> Self {
-        FunctionPlaces::new(vec![], vec![Place::Host])
-    }
-
-    /// The name of each place parameter, without the `@`, indexed by its [`PlaceParameterId`].
-    pub fn parameter_names(&self) -> &[String] {
-        &self.parameter_names
-    }
-
-    /// The places the function runs on.
-    pub fn run_on(&self) -> &[Place] {
-        &self.run_on
-    }
+    /// `place` is one of the places `function` is located on,
+    /// not a place of the function that contains the expression.
+    NewThread {
+        function: FunctionId,
+        place: LocatedPlaceId,
+    },
 }
 
 /// A place that a function runs on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Place {
-    /// The place of the computer that runs qlc.
-    /// It is not a place parameter: a place parameter named `host` is a [`Place::Parameter`].
-    Host,
-    /// A place parameter of the function.
-    Parameter(PlaceParameterId),
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocatedPlace {
+    /// The name of the place, without the `@`.
+    pub name: String,
+    /// The device type of the place. `None` means any device type.
+    pub device_type: Option<DeviceType>,
 }
 
-/// The index of a place parameter in the place parameters of its function.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PlaceParameterId(pub usize);
+impl LocatedPlace {
+    /// The place named `host`, of device type [`DeviceType::Host`].
+    pub fn host() -> Self {
+        LocatedPlace {
+            name: "host".to_string(),
+            device_type: Some(DeviceType::Host),
+        }
+    }
+}
+
+/// The type of a place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceType {
+    /// The computer that runs qlc.
+    Host,
+}
 
 /// The index of a function in the functions of a program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,6 +231,10 @@ pub struct FunctionId(pub usize);
 /// The index of a variable in the variables of its function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VariableId(pub usize);
+
+/// The index of a place in the places its function is located on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LocatedPlaceId(pub usize);
 
 /// Panics if `body` does not follow the rules about variables of the module documentation.
 /// `variable_count` is the number of variables of the function.
@@ -263,48 +280,55 @@ const VARIABLE_ID_IN_RANGE: &str = "variable id should have a name in `variable_
 mod tests {
     use super::*;
 
-    /// A function named `main` that runs on the host, with the body `body` and `variable_count` variables.
+    /// A function named `main` located on the host, with the body `body` and `variable_count` variables.
     fn function(body: Vec<Statement>, variable_count: usize) -> Function {
         let variable_names = (0..variable_count).map(|i| format!("v{i}")).collect();
-        Function::new(
-            "main".to_string(),
-            FunctionPlaces::host(),
-            body,
-            variable_names,
-        )
+        Function::new(Header::on_host("main".to_string()), body, variable_names)
     }
 
-    /// The places of a function with `parameter_count` place parameters, which runs on `run_on`.
-    fn function_places(parameter_count: usize, run_on: Vec<Place>) -> FunctionPlaces {
-        let parameter_names = (0..parameter_count).map(|i| format!("p{i}")).collect();
-        FunctionPlaces::new(parameter_names, run_on)
-    }
-
-    #[test]
-    fn places_on_the_host_and_a_place_parameter_are_created() {
-        let run_on = vec![Place::Host, Place::Parameter(PlaceParameterId(0))];
-        assert_eq!(function_places(1, run_on.clone()).run_on(), run_on);
+    /// The header of a function `f` with the generic parameters `generic_params`,
+    /// located on places named `located_on`, with no device type.
+    fn header(generic_params: &[&str], located_on: &[&str]) -> Header {
+        let generic_params = generic_params.iter().map(|name| name.to_string()).collect();
+        let located_on = located_on
+            .iter()
+            .map(|name| LocatedPlace {
+                name: name.to_string(),
+                device_type: None,
+            })
+            .collect();
+        Header::new("f".to_string(), generic_params, located_on)
     }
 
     #[test]
-    #[should_panic(expected = "a function should run on at least one place")]
-    fn places_without_any_place_panic() {
-        function_places(0, vec![]);
+    fn header_that_follows_the_rules_is_created() {
+        let header = header(&["c"], &["a", "b"]);
+        assert_eq!(header.generic_params(), ["c"]);
+        assert_eq!(header.located_place(LocatedPlaceId(1)).name, "b");
     }
 
     #[test]
-    #[should_panic(expected = "a function should not run twice on the same place")]
-    fn places_with_the_same_place_twice_panic() {
-        let parameter = Place::Parameter(PlaceParameterId(0));
-        function_places(1, vec![parameter, parameter]);
+    #[should_panic(expected = "a function should be located on at least one place")]
+    fn header_without_located_place_panics() {
+        header(&["c"], &[]);
     }
 
     #[test]
-    #[should_panic(
-        expected = "place parameter id should be smaller than the number of place parameters"
-    )]
-    fn places_with_a_place_parameter_out_of_range_panic() {
-        function_places(1, vec![Place::Parameter(PlaceParameterId(1))]);
+    #[should_panic(expected = "a header should not declare a name twice")]
+    fn header_with_a_name_twice_in_the_generic_params_panics() {
+        header(&["c", "c"], &["a"]);
+    }
+
+    #[test]
+    #[should_panic(expected = "a header should not declare a name twice")]
+    fn header_with_a_name_twice_in_the_located_places_panics() {
+        header(&[], &["a", "a"]);
+    }
+
+    #[test]
+    #[should_panic(expected = "a header should not declare a name twice")]
+    fn header_with_a_name_in_both_lists_panics() {
+        header(&["a"], &["a"]);
     }
 
     /// A statement that sets `variable` to the integer `value`.

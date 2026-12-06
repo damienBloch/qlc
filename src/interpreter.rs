@@ -9,21 +9,17 @@
 use std::io::Write;
 use std::thread::{self, Scope, ScopedJoinHandle};
 
-use crate::parts_ir::{Expression, Part, Place, Program, Statement};
+use crate::parts_ir::{Expression, Part, Program, Statement};
 
-/// Runs the host part of the `main` function of `program`.
+/// Runs the `main` function of `program`, which has only one part.
 /// What the program prints is written to `output`.
 pub fn run(program: &Program, output: &mut impl Write) {
-    let main = program.function(program.main());
+    let [main] = program.function(program.main()).parts() else {
+        panic!("the resolver should ensure that `main` is located on one place");
+    };
     // The scope ends when `main` ends, so every thread of the program is finished by then.
     thread::scope(|scope| {
-        run_part(
-            main.part(Place::Host),
-            program,
-            scope,
-            &mut Threads::default(),
-            output,
-        );
+        run_part(main, program, scope, &mut Threads::default(), output);
     });
 }
 
@@ -156,10 +152,8 @@ const VARIABLE_ID_IN_RANGE: &str = "`parts_ir::Part::new` checks variable ids";
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use super::*;
-    use crate::parts_ir::{Function, FunctionId, Place, PlaceParameterId, VariableId};
+    use crate::parts_ir::{Function, FunctionId, LocatedPlaceId, VariableId};
 
     /// Runs `program` and returns what it printed.
     fn run_to_string(program: &Program) -> String {
@@ -168,10 +162,10 @@ mod tests {
         String::from_utf8(output).expect("the output should be UTF-8")
     }
 
-    /// A function named `name` with one host part, whose body is `body` and which has `variable_count` variables.
+    /// A function named `name` with one part, whose body is `body` and which has `variable_count` variables.
     fn host_function(name: &str, body: Vec<Statement>, variable_count: usize) -> Function {
         let part = Part::new(body, variable_count);
-        Function::new(name.to_string(), HashMap::from([(Place::Host, part)]))
+        Function::new(name.to_string(), vec![part])
     }
 
     /// A program with only a `main` function, as in [`host_function`].
@@ -200,14 +194,14 @@ mod tests {
         }
     }
 
-    /// A function named `work` with one part on the place `a`, whose body is `body`.
+    /// A function named `work` with one part, whose body is `body`.
     fn work_function(body: Vec<Statement>) -> Function {
         let part = Part::new(body, 0);
-        Function::new("work".to_string(), HashMap::from([(WORK_PLACE, part)]))
+        Function::new("work".to_string(), vec![part])
     }
 
     /// The place of the part of the `work` function of [`work_function`].
-    const WORK_PLACE: Place = Place::Parameter(PlaceParameterId(0));
+    const WORK_PLACE: LocatedPlaceId = LocatedPlaceId(0);
 
     /// An expression that creates a thread for the part of the `work` function.
     fn new_thread() -> Expression {

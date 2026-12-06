@@ -4,12 +4,13 @@
 //! A value of kind `Resource` cannot be copied, so it cannot be known by several places.
 //! So a function that runs on several places cannot use a value of kind `Resource`.
 //!
-//! A thread runs the part of a function on one place, so only the host can create one,
-//! and the part it runs cannot be the part on the host.
+//! A thread runs the part of a function on one place.
+//! Only a function located on one place, of device type `Host`, can create a thread.
+//! The part a thread runs cannot be on a place of device type `Host`.
 
 use std::fmt;
 
-use crate::typed_ast::{Expression, Function, Place, Program, Statement};
+use crate::typed_ast::{DeviceType, Expression, Function, Program, Statement};
 use crate::types::{Kind, Type};
 
 /// An error in where the values of a program are known.
@@ -18,7 +19,8 @@ pub enum PlaceError {
     /// The function named `function` runs on several places and uses a value of type `value_type`,
     /// whose kind is `Resource`.
     ResourceOnSeveralPlaces { function: String, value_type: Type },
-    /// The function named `function` creates a thread, but it does not run on the host only.
+    /// The function named `function` creates a thread,
+    /// but it is not located on exactly one place of device type `Host`.
     ThreadOutsideHost { function: String },
     /// A thread would run the part of the function named `function` on the host.
     ThreadOnHost { function: String },
@@ -82,14 +84,19 @@ fn check_thread(
     else {
         return Ok(());
     };
-    if function.places().run_on() != [Place::Host] {
+    let is_on_host_only = matches!(
+        function.header().located_on(),
+        [only] if only.device_type == Some(DeviceType::Host)
+    );
+    if !is_on_host_only {
         return Err(PlaceError::ThreadOutsideHost {
-            function: function.name().to_string(),
+            function: function.header().name().to_string(),
         });
     }
-    if *place == Place::Host {
+    let part_header = program.function(*part).header();
+    if part_header.located_place(*place).device_type == Some(DeviceType::Host) {
         return Err(PlaceError::ThreadOnHost {
-            function: program.function(*part).name().to_string(),
+            function: part_header.name().to_string(),
         });
     }
     Ok(())
@@ -98,13 +105,13 @@ fn check_thread(
 /// Checks that `expression`, which is in the body of `function`,
 /// is not a resource known by several places.
 fn check_resource(expression: &Expression, function: &Function) -> Result<(), PlaceError> {
-    if function.places().run_on().len() == 1 {
+    if function.header().located_on().len() == 1 {
         return Ok(());
     }
     let value_type = expression_type(expression, function);
     if value_type.kind() == Kind::Resource {
         return Err(PlaceError::ResourceOnSeveralPlaces {
-            function: function.name().to_string(),
+            function: function.header().name().to_string(),
             value_type,
         });
     }
@@ -131,14 +138,13 @@ fn expression_type(expression: &Expression, function: &Function) -> Type {
 mod tests {
     use super::*;
     use crate::typed_ast::{
-        FunctionId, FunctionPlaces, Place, PlaceParameterId, Variable, VariableId,
+        FunctionId, Header, LocatedPlace, LocatedPlaceId, Variable, VariableId,
     };
 
-    /// Checks a program with an empty `main` and a function `f` that runs on `run_on`,
+    /// Checks a program with an empty `main` and a function `f` located on `located_on`,
     /// with the body `body` and the variables `variables`, given by their name and type.
-    /// `f` has two place parameters.
     fn check_f(
-        run_on: Vec<Place>,
+        located_on: Vec<LocatedPlace>,
         body: Vec<Statement>,
         variables: &[(&str, Type)],
     ) -> Result<(), PlaceError> {
@@ -149,18 +155,34 @@ mod tests {
                 variable_type: *variable_type,
             })
             .collect();
-        let places = FunctionPlaces::new(vec!["a".to_string(), "b".to_string()], run_on);
-        let f = Function::new("f".to_string(), places, body, variables);
-        let main = Function::new("main".to_string(), FunctionPlaces::host(), vec![], vec![]);
-        check(&Program::new(vec![main, f], FunctionId(0)))
+        let f = Function::new(header("f", located_on), body, variables);
+        check(&Program::new(vec![empty_main(), f], FunctionId(0)))
     }
 
-    fn a() -> Place {
-        Place::Parameter(PlaceParameterId(0))
+    /// The header of a function named `name` located on `located_on`, with no generic parameters.
+    fn header(name: &str, located_on: Vec<LocatedPlace>) -> Header {
+        Header::new(name.to_string(), vec![], located_on)
     }
 
-    fn b() -> Place {
-        Place::Parameter(PlaceParameterId(1))
+    /// An empty function named `main`, located on the host.
+    fn empty_main() -> Function {
+        Function::new(Header::on_host("main".to_string()), vec![], vec![])
+    }
+
+    /// A located place named `name`, with no device type.
+    fn place(name: &str) -> LocatedPlace {
+        LocatedPlace {
+            name: name.to_string(),
+            device_type: None,
+        }
+    }
+
+    fn a() -> LocatedPlace {
+        place("a")
+    }
+
+    fn b() -> LocatedPlace {
+        place("b")
     }
 
     /// A statement that sets `variable` to the value of `value`.
@@ -184,44 +206,43 @@ mod tests {
         }
     }
 
-    /// Checks a program with an empty `main`, an empty function `f` that runs on `target_run_on`,
-    /// and a function `spawner` that runs on `spawner_run_on`
-    /// and creates a thread for the part of `f` on `place`.
+    /// Checks a program with an empty `main`, an empty function `f` located on `target_located_on`,
+    /// and a function `spawner` located on `spawner_located_on`
+    /// that creates a thread for the part of `f` on its first place.
     fn check_thread(
-        spawner_run_on: Vec<Place>,
-        target_run_on: Vec<Place>,
-        place: Place,
+        spawner_located_on: Vec<LocatedPlace>,
+        target_located_on: Vec<LocatedPlace>,
     ) -> Result<(), PlaceError> {
-        let place_names = vec!["a".to_string(), "b".to_string()];
-        let main = Function::new("main".to_string(), FunctionPlaces::host(), vec![], vec![]);
-        let f = Function::new(
-            "f".to_string(),
-            FunctionPlaces::new(place_names.clone(), target_run_on),
-            vec![],
-            vec![],
-        );
+        let f = Function::new(header("f", target_located_on), vec![], vec![]);
         let thread = Expression::NewThread {
             function: FunctionId(1),
-            place,
+            place: LocatedPlaceId(0),
         };
         let spawner = Function::new(
-            "spawner".to_string(),
-            FunctionPlaces::new(place_names, spawner_run_on),
+            header("spawner", spawner_located_on),
             vec![Statement::Join(thread)],
             vec![],
         );
-        check(&Program::new(vec![main, f, spawner], FunctionId(0)))
+        check(&Program::new(vec![empty_main(), f, spawner], FunctionId(0)))
     }
 
     #[test]
     fn thread_created_by_the_host_is_accepted() {
-        assert_eq!(check_thread(vec![Place::Host], vec![a()], a()), Ok(()));
+        assert_eq!(check_thread(vec![LocatedPlace::host()], vec![a()]), Ok(()));
+    }
+
+    #[test]
+    fn thread_on_a_place_named_host_without_device_type_is_accepted() {
+        assert_eq!(
+            check_thread(vec![LocatedPlace::host()], vec![place("host")]),
+            Ok(())
+        );
     }
 
     #[test]
     fn thread_created_outside_the_host_is_an_error() {
         assert_eq!(
-            check_thread(vec![a()], vec![a()], a()),
+            check_thread(vec![a()], vec![a()]),
             Err(PlaceError::ThreadOutsideHost {
                 function: "spawner".to_string()
             })
@@ -231,7 +252,7 @@ mod tests {
     #[test]
     fn thread_of_a_part_on_the_host_is_an_error() {
         assert_eq!(
-            check_thread(vec![Place::Host], vec![Place::Host], Place::Host),
+            check_thread(vec![LocatedPlace::host()], vec![LocatedPlace::host()]),
             Err(PlaceError::ThreadOnHost {
                 function: "f".to_string()
             })

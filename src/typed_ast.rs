@@ -9,7 +9,9 @@
 //! 2. each variable is set by exactly one `let`;
 //! 3. each variable is set before it is read.
 
-pub use crate::resolved_ast::{FunctionId, FunctionPlaces, Place, PlaceParameterId, VariableId};
+pub use crate::resolved_ast::{
+    DeviceType, FunctionId, Header, LocatedPlace, LocatedPlaceId, VariableId,
+};
 use crate::types::Type;
 
 pub struct Program {
@@ -47,8 +49,7 @@ impl Program {
 /// A function whose body follows the rules about variables of the module documentation.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Function {
-    name: String,
-    places: FunctionPlaces,
+    header: Header,
     body: Vec<Statement>,
     variables: Vec<Variable>,
 }
@@ -56,27 +57,17 @@ pub struct Function {
 impl Function {
     /// Creates a function whose variables are `variables`, indexed by their [`VariableId`].
     /// Panics if `body` does not follow the rules about variables of the module documentation.
-    pub fn new(
-        name: String,
-        places: FunctionPlaces,
-        body: Vec<Statement>,
-        variables: Vec<Variable>,
-    ) -> Self {
+    pub fn new(header: Header, body: Vec<Statement>, variables: Vec<Variable>) -> Self {
         check_variables(&body, variables.len());
         Function {
-            name,
-            places,
+            header,
             body,
             variables,
         }
     }
 
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    pub fn places(&self) -> &FunctionPlaces {
-        &self.places
+    pub fn header(&self) -> &Header {
+        &self.header
     }
 
     pub fn body(&self) -> &[Statement] {
@@ -127,7 +118,10 @@ pub enum Expression {
     NewSimDevice,
     /// Creates a thread that runs the part of `function` on `place`,
     /// as in [`crate::resolved_ast::Expression::NewThread`].
-    NewThread { function: FunctionId, place: Place },
+    NewThread {
+        function: FunctionId,
+        place: LocatedPlaceId,
+    },
 }
 
 /// Panics if `body` does not follow the rules about variables of the module documentation.
@@ -174,7 +168,7 @@ const VARIABLE_ID_IN_RANGE: &str = "variable id should be smaller than the numbe
 mod tests {
     use super::*;
 
-    /// A function named `main` with the body `body` and `variable_count` variables.
+    /// A function named `main` located on the host, with the body `body` and `variable_count` variables.
     fn function(body: Vec<Statement>, variable_count: usize) -> Function {
         let variables = (0..variable_count)
             .map(|i| Variable {
@@ -182,7 +176,7 @@ mod tests {
                 variable_type: Type::Int,
             })
             .collect();
-        Function::new("main".to_string(), FunctionPlaces::host(), body, variables)
+        Function::new(Header::on_host("main".to_string()), body, variables)
     }
 
     /// A statement that sets `variable` to the integer `value`.

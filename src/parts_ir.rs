@@ -2,9 +2,7 @@
 //!
 //! Each function is split into parts. A part is the code of a function that one place runs.
 
-use std::collections::HashMap;
-
-pub use crate::resolved_ast::{FunctionId, Place, PlaceParameterId, VariableId};
+pub use crate::resolved_ast::{FunctionId, LocatedPlaceId, VariableId};
 
 pub struct Program {
     functions: Vec<Function>,
@@ -44,13 +42,14 @@ impl Program {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Function {
     name: String,
-    parts: HashMap<Place, Part>,
+    /// The part on each place, indexed by its [`LocatedPlaceId`].
+    parts: Vec<Part>,
 }
 
 impl Function {
     /// Creates a function whose part on each place is `parts[place]`.
     /// Panics if `parts` is empty.
-    pub fn new(name: String, parts: HashMap<Place, Part>) -> Self {
+    pub fn new(name: String, parts: Vec<Part>) -> Self {
         assert!(
             !parts.is_empty(),
             "a function should have at least one part"
@@ -62,15 +61,15 @@ impl Function {
         &self.name
     }
 
-    /// The part of the function on each place it runs on.
-    pub fn parts(&self) -> &HashMap<Place, Part> {
+    /// The part of the function on each place it runs on, indexed by its [`LocatedPlaceId`].
+    pub fn parts(&self) -> &[Part] {
         &self.parts
     }
 
     /// The part of the function on `place`. Panics if the function does not run on `place`.
-    pub fn part(&self, place: Place) -> &Part {
+    pub fn part(&self, place: LocatedPlaceId) -> &Part {
         self.parts
-            .get(&place)
+            .get(place.0)
             .expect("a function should only be asked for a part on a place it runs on")
     }
 }
@@ -133,7 +132,10 @@ pub enum Expression {
     /// Creates a simulated device.
     NewSimDevice,
     /// Creates a thread that runs the part of `function` on `place`.
-    NewThread { function: FunctionId, place: Place },
+    NewThread {
+        function: FunctionId,
+        place: LocatedPlaceId,
+    },
 }
 
 /// Panics if `body` does not follow the rules about variables of [`Part`].
@@ -181,12 +183,9 @@ mod tests {
         Part::new(body, variable_count)
     }
 
-    /// A function named `name` with an empty host part.
+    /// A function named `name` with one empty part.
     fn function(name: &str) -> Function {
-        Function::new(
-            name.to_string(),
-            HashMap::from([(Place::Host, part(vec![], 0))]),
-        )
+        Function::new(name.to_string(), vec![part(vec![], 0)])
     }
 
     /// A statement that sets `variable` to the integer `value`.
@@ -252,18 +251,18 @@ mod tests {
     #[test]
     #[should_panic(expected = "a function should have at least one part")]
     fn function_without_parts_panics() {
-        Function::new("main".to_string(), HashMap::new());
+        Function::new("main".to_string(), vec![]);
     }
 
     #[test]
     fn part_on_a_place_of_the_function_is_found() {
-        assert_eq!(function("main").part(Place::Host), &part(vec![], 0));
+        assert_eq!(function("main").part(LocatedPlaceId(0)), &part(vec![], 0));
     }
 
     #[test]
     #[should_panic(expected = "a function should only be asked for a part on a place it runs on")]
     fn part_on_another_place_panics() {
-        function("main").part(Place::Parameter(PlaceParameterId(0)));
+        function("main").part(LocatedPlaceId(1));
     }
 
     #[test]

@@ -13,16 +13,16 @@ pub fn project(program: &Program) -> parts_ir::Program {
 }
 
 fn project_function(function: &Function) -> parts_ir::Function {
-    let parts = function
-        .places()
-        .run_on()
+    let header = function.header();
+    let parts = header
+        .located_on()
         .iter()
-        .map(|&place| {
+        .map(|_| {
             let body = function.body().iter().map(project_statement).collect();
-            (place, Part::new(body, function.variable_count()))
+            Part::new(body, function.variable_count())
         })
         .collect();
-    parts_ir::Function::new(function.name().to_string(), parts)
+    parts_ir::Function::new(header.name().to_string(), parts)
 }
 
 fn project_statement(statement: &Statement) -> parts_ir::Statement {
@@ -51,26 +51,30 @@ fn project_expression(expression: &Expression) -> parts_ir::Expression {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use super::*;
-    use crate::typed_ast::{
-        FunctionId, FunctionPlaces, Place, PlaceParameterId, Variable, VariableId,
-    };
+    use crate::typed_ast::{FunctionId, Header, LocatedPlace, Variable, VariableId};
     use crate::types::Type;
 
-    /// A function that runs on `host`, with the body `body` and one variable of type `Int`.
+    /// A function located on the host, with the body `body` and one variable of type `Int`.
     fn host_function(name: &str, body: Vec<Statement>) -> Function {
-        function_on(name, FunctionPlaces::host(), body)
+        function_with(Header::on_host(name.to_string()), body)
     }
 
-    /// A function that runs on `places`, with the body `body` and one variable of type `Int`.
-    fn function_on(name: &str, places: FunctionPlaces, body: Vec<Statement>) -> Function {
+    /// A function with the header `header`, the body `body` and one variable of type `Int`.
+    fn function_with(header: Header, body: Vec<Statement>) -> Function {
         let variables = vec![Variable {
             name: "x".to_string(),
             variable_type: Type::Int,
         }];
-        Function::new(name.to_string(), places, body, variables)
+        Function::new(header, body, variables)
+    }
+
+    /// A located place named `name`, with no device type.
+    fn place(name: &str) -> LocatedPlace {
+        LocatedPlace {
+            name: name.to_string(),
+            device_type: None,
+        }
     }
 
     /// A statement that sets the variable to `value`.
@@ -94,13 +98,13 @@ mod tests {
         Part::new(body, 1)
     }
 
-    /// A projected function named `name` with one host part, whose body is `body`.
+    /// A projected function named `name` with one part, whose body is `body`.
     fn projected_host_function(name: &str, body: Vec<parts_ir::Statement>) -> parts_ir::Function {
-        parts_ir::Function::new(name.to_string(), HashMap::from([(Place::Host, part(body))]))
+        parts_ir::Function::new(name.to_string(), vec![part(body)])
     }
 
     #[test]
-    fn function_on_host_gives_one_host_part_with_the_same_statements() {
+    fn function_on_host_gives_one_part_with_the_same_statements() {
         let body = vec![
             let_integer(1),
             Statement::Print(Expression::Variable(VariableId(0))),
@@ -119,22 +123,20 @@ mod tests {
 
     #[test]
     fn function_on_two_places_gives_one_part_per_place_with_the_whole_body() {
-        let a = Place::Parameter(PlaceParameterId(0));
-        let b = Place::Parameter(PlaceParameterId(1));
-        let places = FunctionPlaces::new(vec!["a".to_string(), "b".to_string()], vec![a, b]);
+        let header = Header::new("hello".to_string(), vec![], vec![place("a"), place("b")]);
         let program = Program::new(
             vec![
                 host_function("main", vec![let_integer(0)]),
-                function_on("hello", places, vec![let_integer(1)]),
+                function_with(header, vec![let_integer(1)]),
             ],
             FunctionId(0),
         );
 
-        let expected_parts = HashMap::from([
-            (a, part(vec![projected_let_integer(1)])),
-            (b, part(vec![projected_let_integer(1)])),
-        ]);
-        assert_eq!(project(&program).functions()[1].parts(), &expected_parts);
+        let expected_parts = [
+            part(vec![projected_let_integer(1)]),
+            part(vec![projected_let_integer(1)]),
+        ];
+        assert_eq!(project(&program).functions()[1].parts(), expected_parts);
     }
 
     #[test]

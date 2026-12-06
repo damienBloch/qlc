@@ -39,7 +39,7 @@ pub fn check(program: resolved_ast::Program) -> Result<typed_ast::Program, TypeE
 }
 
 fn check_function(function: resolved_ast::Function) -> Result<typed_ast::Function, TypeError> {
-    let (name, places, body, variable_names) = function.into_parts();
+    let (header, body, variable_names) = function.into_parts();
     // The type of each variable, indexed by its id. `None` until its `let` is checked.
     let mut variable_types = vec![None; variable_names.len()];
     let body = body
@@ -56,7 +56,7 @@ fn check_function(function: resolved_ast::Function) -> Result<typed_ast::Functio
             ),
         })
         .collect();
-    Ok(typed_ast::Function::new(name, places, body, variables))
+    Ok(typed_ast::Function::new(header, body, variables))
 }
 
 /// Checks `statement`. `variable_types` contains the type of each variable of its function,
@@ -133,7 +133,7 @@ const VARIABLE_ID_IN_RANGE: &str = "`resolved_ast::Function::new` checks variabl
 #[cfg(test)]
 mod tests {
     use super::*;
-    use resolved_ast::{FunctionId, FunctionPlaces, Place, PlaceParameterId, VariableId};
+    use resolved_ast::{FunctionId, Header, LocatedPlace, LocatedPlaceId, VariableId};
 
     /// Checks a program whose only function is `main`, with the body `body`
     /// and `variable_count` variables.
@@ -146,18 +146,21 @@ mod tests {
         check(resolved_ast::Program::new(vec![main], FunctionId(0)))
     }
 
-    /// A resolved function named `name` that runs on `host`, without place parameters.
+    /// A resolved function named `name` located on the host, without generic parameters.
     fn host_function(
         name: &str,
         body: Vec<resolved_ast::Statement>,
         variable_names: Vec<String>,
     ) -> resolved_ast::Function {
-        resolved_ast::Function::new(
-            name.to_string(),
-            FunctionPlaces::host(),
-            body,
-            variable_names,
-        )
+        resolved_ast::Function::new(Header::on_host(name.to_string()), body, variable_names)
+    }
+
+    /// A located place named `name`, with no device type.
+    fn place(name: &str) -> LocatedPlace {
+        LocatedPlace {
+            name: name.to_string(),
+            device_type: None,
+        }
     }
 
     /// Like [`check_main_result`], for a program that has no type error.
@@ -217,7 +220,7 @@ mod tests {
     }
 
     /// Checks a program with a `main` function with the body `body` and `variable_count` variables,
-    /// and a function `work`, whose id is [`WORK`], that runs on its place parameter `a`.
+    /// and a function `work`, whose id is [`WORK`], located on the place `a`.
     fn check_main_with_work(
         body: Vec<resolved_ast::Statement>,
         variable_count: usize,
@@ -225,11 +228,7 @@ mod tests {
         let variable_names = (0..variable_count).map(|i| format!("v{i}")).collect();
         let main = host_function("main", body, variable_names);
         let work = resolved_ast::Function::new(
-            "work".to_string(),
-            FunctionPlaces::new(
-                vec!["a".to_string()],
-                vec![Place::Parameter(PlaceParameterId(0))],
-            ),
+            Header::new("work".to_string(), vec![], vec![place("a")]),
             vec![],
             vec![],
         );
@@ -240,13 +239,13 @@ mod tests {
     const WORK: FunctionId = FunctionId(1);
 
     /// A resolved statement that sets `variable` to a thread
-    /// that runs the part of `work` on its place parameter `a`.
+    /// that runs the part of `work` on its place `a`.
     fn let_thread(variable: usize) -> resolved_ast::Statement {
         resolved_ast::Statement::Let {
             variable: VariableId(variable),
             value: resolved_ast::Expression::NewThread {
                 function: WORK,
-                place: Place::Parameter(PlaceParameterId(0)),
+                place: LocatedPlaceId(0),
             },
         }
     }
@@ -283,8 +282,7 @@ mod tests {
         assert_eq!(
             program.function(program.main()),
             &typed_ast::Function::new(
-                "main".to_string(),
-                FunctionPlaces::host(),
+                Header::on_host("main".to_string()),
                 vec![
                     typed_ast::Statement::Let {
                         variable: VariableId(0),
@@ -359,11 +357,14 @@ mod tests {
     }
 
     #[test]
-    fn function_on_host_with_place_parameters_is_accepted() {
+    fn function_on_host_with_generic_params_is_accepted() {
         let main = host_function("main", vec![], vec![]);
         let helper = resolved_ast::Function::new(
-            "helper".to_string(),
-            FunctionPlaces::new(vec!["a".to_string()], vec![Place::Host]),
+            Header::new(
+                "helper".to_string(),
+                vec!["a".to_string()],
+                vec![LocatedPlace::host()],
+            ),
             vec![],
             vec![],
         );
@@ -375,14 +376,10 @@ mod tests {
     }
 
     #[test]
-    fn function_on_a_place_parameter_is_accepted() {
+    fn function_on_a_place_without_device_type_is_accepted() {
         let main = host_function("main", vec![], vec![]);
         let helper = resolved_ast::Function::new(
-            "helper".to_string(),
-            FunctionPlaces::new(
-                vec!["a".to_string()],
-                vec![Place::Parameter(PlaceParameterId(0))],
-            ),
+            Header::new("helper".to_string(), vec![], vec![place("a")]),
             vec![],
             vec![],
         );
