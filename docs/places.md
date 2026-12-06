@@ -2,25 +2,26 @@
 
 Status: design draft, 2026-12-06.
 
-This document specifies where values are known, where code runs, and how one
-multi-device function is split into per-device parts. Timeline constructs
-(`wait`, durations, parallel branches) are specified elsewhere and appear here
-only where they interact with places.
+This document specifies where values are known, where code runs, and how a
+function that runs on several places is split into one part per place.
+Timeline constructs (`wait`, durations, parallel branches) are specified
+elsewhere. They appear here only where they interact with places.
 
-Items marked **(open)** are proposals that have not been settled; they are
-collected in section 13.
+Items marked **(open)** are not settled. `places-open-points.md` lists them as
+numbered open points. `places-rejected-alternatives.md` lists the alternatives
+that were rejected.
 
 ## 1. Concepts
 
-| Term | Meaning |
-|---|---|
-| Place | A static name for a participant. It is a role, not a physical device. Two different place names in the same scope denote different places. |
-| `host` | The place of a function with no `@(...)`. Such a header is short for `@(host: Host)`. The name `host` is not reserved. |
-| Place type | The type of a place, written after its colon: `p: T`. It gives the operations that the place offers. Place types are provided by libraries and back ends, not by the language. The only built-in place type is `Host`. |
-| Device interface | An interface that place types satisfy. It lists operations (`Pulser`) or capabilities (`Arith`). |
-| Located | A value is located on the places where it has a part. A function is located on the places it runs on. |
-| Context | Inside a body, the places named by the nearest enclosing `@`: the item header or a `@x { }` block. In a host function it is `{host}`. |
-| Part | The projection of a function onto one of its places. |
+| Term | Meaning | Section |
+|---|---|---|
+| Place | A static name for a participant. It is a role, not a physical device. | 6.1 |
+| `host` | The place of a function with no `@(...)`. | 5.1 |
+| Place type | The type of a place, written after its colon: `p: T`. It gives the operations of the place. | 6.2 |
+| Device interface | An interface that place types satisfy. | 6.2 |
+| Located | A value is located on the places where it has a part. A function is located on the places it runs on. | 3, 5.1 |
+| Context | The places that run a piece of code. | 5.3 |
+| Part | The code of a function on one of its places. | 9 |
 
 Two syntactic families never mix:
 
@@ -77,8 +78,7 @@ projection    = expr ".@" ident
 
 - A leaf type (`Int`, `Bool`, `Time`) is local or shared. `Int@(a, b)` is not a type.
 - A shared value coerces to any non-empty subset of its places. Nothing coerces
-  to a larger set; only a function with a back-end body (section 7) can
-  return a value that more places know.
+  to a larger set (section 7).
 - A type takes at most one `@`. `Shot@(a, b)@c` is an error.
 
 ## 4. Structs
@@ -117,8 +117,6 @@ struct Pair[T]@(p, q) {
 - A use gives the places by position: `Shot@(a, c)` binds `seq` to `a` and
   `det` to `c`. The places are always written in full. Use a type alias to
   avoid repetition: `type Counts = Shot@(seq, det);`
-- The places of a use are pairwise different (section 6.1), so
-  `Pair[Int]@(a, a)` is rejected.
 - For any type, `knows(T)` is the intersection of the places of its leaves and
   `spans(T)` is their union. A value can be computed with or branched on only
   by places in `knows`.
@@ -141,8 +139,6 @@ fn shot@(seq: Pulser, det: Counter)(max: Int) -> Shot@(seq, det)
   type `Host`.
 - The name `host` is not reserved. `fn f@(host)` declares an ordinary place
   named `host`, of any place type.
-- A function can mention a place without running on it. Such a place is
-  declared in `[...]` (section 6.1).
 
 ### 5.2 Function types
 
@@ -185,12 +181,64 @@ atom@det(20us)        // atom running on det
 bright(n)             // the place is inferred from n
 ```
 
-- `@(...)` gives the places the function runs on, by position.
-- `@(...)` can be omitted when the arguments determine every place. In
-  `bright(n)`, the place is where `n` is known.
-- Otherwise it is written. In `atom@det(20us)` the literal is known on the
-  whole context, so it does not determine the place.
+A call gives a place of the caller to each place the callee runs on.
+
+- The callee is `g@(q1: T1, ..., qn: Tn)`. A `Ti` can be absent.
+- `C` is the context of the call.
+- `σ` is the map from each `qi` to its place of the caller.
+
+**Choice of `σ`.**
+
+| Call | Condition | `σ` |
+|---|---|---|
+| `g@(p1, ..., pn)(args)` | the list has `n` places | `σ(qi) = pi` |
+| `g(args)` | `n = 1` and `C = {p}` | `σ(q1) = p` |
+| `g(args)` | the arguments determine every place | given by the arguments; not specified formally yet |
+
+- In `bright(n)`, the place is where `n` is known.
+- In any other case the places are written. In `atom@det(20us)` the literal
+  is known on the whole context, so it does not determine the place.
+- A context is a set and `@(...)` is ordered. So the context gives no order
+  when `n > 1`.
+- The context only gives a place argument. It never chooses which function
+  `g` is (section 11).
 - A place of `[...]` is inferred when the type of a parameter mentions it.
+
+**Checks.** They apply to `σ` after inference, for every form.
+
+1. `σ(qi) ∈ C` for each `i`.
+2. `σ(qi) ≠ σ(qj)` for `i ≠ j`.
+3. `σ(qi)` satisfies `qi: Ti` for each `i`. Only the declaration of `σ(qi)` in
+   the header of the caller is used. A `qi` with no colon accepts any place.
+   A place with no colon is accepted only by a `qi` with no colon.
+
+The places of `C` that are not a `σ(qi)` rest during the call.
+
+The body of `g` is checked once, under what its header states: the context is
+`{q1, ..., qn}`, the places are pairwise different, and each `qi` has `Ti`.
+Checks 1 to 3 establish this at each call. So a call never checks the body of
+`g` again.
+
+A binding `let f = g@(p1, ..., pn);` fixes `σ`. Checks 2 and 3 run at the
+binding. Check 1 runs at each call of `f`, because the context of a call can
+be narrower than the context of the binding.
+
+```
+fn g@(q)() { ... }
+fn h@(q, r)() { ... }
+
+fn f@(a, b)() {
+  g();             // rejected: the context has two places
+  g@b();           // accepted: a rests
+  @a { g(); }      // accepted: σ(q) = a
+  @a { g@b(); }    // rejected by check 1
+  h();             // rejected: h runs on two places
+  h@(b, a)();      // accepted
+  h@(a, a)();      // rejected by check 2
+}
+```
+
+Three consequences of these rules are **(open)** (open point 17).
 
 ## 6. Generic parameters
 
@@ -233,35 +281,8 @@ has two lists:
 matched by position. A type parameter that occurs only as a place type is not
 written; the places give it. So `echo@(a, b)(5)` is complete.
 
-**Place type.** The colon of a place gives its place type.
-
-- `p: T`, where `T` is a type: `p` has place type `T`. `T` is a named place
-  type or a type parameter. Two places can have the same place type.
-- `p: I`, where `I` is an interface: `p` has some place type that satisfies
-  `I`. This is a shorthand: `@(p: Arith)` means `[T: Arith]@(p: T)` with an
-  unnamed `T`. Two places with the same interface can have different place
-  types.
-- `p` with no colon: `p` has any place type.
-- A place satisfies an interface if its place type does.
-- Whether a name such as `Pulser` is a place type or an interface is decided
-  by who provides it, not by the language. In `ping` above, `p` and `q` have
-  the same place type if `Pulser` is a type. They can have two different
-  place types if `Pulser` is an interface.
-- A type parameter used as a place type must be a place type. How this is
-  declared is **(open)**.
-- A type parameter that occurs only as a place type is solved in the place
-  pass, with the place arguments. Once a place argument is known, its declared
-  place type gives the type argument.
-- A type parameter that also occurs in a value type is solved in the type
-  pass. The place pass then checks that the place arguments have this place
-  type.
-
-No place rule depends on two places having the same place type: `Int@p` and
-`Int@q` stay different types. The same place type matters for lowering and
-for library code.
-
-**Distinctness.** All place parameters in scope are pairwise distinct places.
-The rule covers both lists.
+**Distinct places.** All place parameters in scope are pairwise distinct
+places. The rule covers both lists.
 
 - Inside the item, two place parameters are never the same place.
 - At each use, the place arguments are pairwise different. `ping@(a, b)` is
@@ -274,23 +295,20 @@ The rule covers both lists.
   rule. Nothing is written in the signature.
 - At the outermost host call no place parameter is in scope. The place
   arguments are then fresh roles, one for each place parameter
-  (section 13, item 4).
+  (open point 4).
 - `host` cannot be a place argument **(open)**. So a place parameter is never
   `host`.
+- The rule is about roles. Two distinct places can still be played by the
+  same hardware (section 10).
 
 The rule is needed where the meaning depends on a place not being another
-place:
+place. For example, with `p = q` the type of `f.@p` computed from the header
+of `f` would be wrong.
 
 - A part drops the parameters known only elsewhere (section 9).
 - The projection of a struct keeps only the fields known on one place
   (section 4).
-- The other places rest during a narrowing block (section 8, rule 10).
-
-For example, with `p = q` the type of `f.@p` computed from the header
-of `f` would be wrong.
-
-Distinctness is about roles. Two distinct places can still be played by the
-same hardware (section 10).
+- The other places rest during a narrowing block (section 8, rule 11).
 
 ### 6.2 Place types and device interfaces
 
@@ -303,17 +321,42 @@ interface Counter: Branch {
 }
 ```
 
-- A place type is a type. The language defines one, `Host` (section 5.1).
-  Whether a place type has values is left to its provider.
-- A device interface lists operations. The example declares `Pulser` and
-  `Counter` as interfaces. A provider can instead give place types with these
-  names and operations. The declaration `p: Pulser` is valid in both cases,
-  but its meaning differs (section 6.1).
-- A device operation is written with the place as receiver: `@seq.pulse(mot, 5ms)`
-  **(open)**. It is looked up in the declared place type of that place, or in
-  its interface.
-- Capabilities are interfaces (`Branch`, `Arith`). Run-time control flow
-  requires `Branch` on every place that acts inside it.
+- A place type is a type. Libraries and back ends provide the place types.
+  The language defines only `Host` (section 5.1). Whether a place type has
+  values is left to its provider.
+- A device interface lists operations (`Pulser`, `Counter`) or is a
+  capability (`Branch`, `Arith`). Run-time control flow requires `Branch` on
+  every place that acts inside it.
+- A place satisfies an interface if its place type does.
+- A device operation is written with the place as receiver:
+  `@seq.pulse(mot, 5ms)` **(open)**. It is looked up in the declared place
+  type of that place, or in its interface.
+
+The colon of a place gives its place type:
+
+| Declaration | Meaning |
+|---|---|
+| `p: T`, where `T` is a type | `p` has place type `T`. `T` is a named place type or a type parameter. |
+| `p: I`, where `I` is an interface | `p` has some place type that satisfies `I`. It is short for `[T: I]@(p: T)` with an unnamed `T`. |
+| `p` | `p` has any place type. |
+
+- Two places declared with the same type have the same place type. Two places
+  declared with the same interface can have different place types.
+- The provider of a name such as `Pulser` decides whether it is a place type
+  or an interface. The language does not. `p: Pulser` is valid in both cases,
+  with the two meanings of the table.
+- A type parameter used as a place type must be a place type. How this is
+  declared is **(open)**.
+- No place rule depends on two places having the same place type: `Int@p` and
+  `Int@q` stay different types. The same place type matters for lowering and
+  for library code.
+
+A type parameter used as a place type is solved in one of two passes:
+
+- If it occurs only as a place type, the place pass solves it. The declared
+  place type of the place argument gives the type argument.
+- If it also occurs in a value type, the type pass solves it. The place pass
+  then checks that the place arguments have this place type.
 
 ### 6.3 Supported types
 
@@ -359,7 +402,7 @@ declared for it.
 - For a type parameter, the requirement stays symbolic. In `Pair[T]@(p, q)`,
   the field `left: T@p` requires `p: Support[T]`, which each use checks.
 
-A use checks these requirements with the other bounds (section 8, rule 9).
+A use checks these requirements with the other bounds (section 8, rule 6).
 
 ## 7. Functions with a back-end body
 
@@ -391,18 +434,38 @@ fn send[T]@(s: Send[T], t: Receive[T])(x: T@s) -> T@{s, t};
 | # | Construct | Rule |
 |---|---|---|
 | 1 | Literal, constant | `K = C` |
-| 2 | Device op `@d.op(args)` | `d ∈ C`; `d ∈ K(arg)` for each argument; result `K = {d}` |
-| 3 | Built-in operator | `K` = intersection of the operands' `K`; empty is an error. Each place computes its own copy. |
-| 4 | Call of a function with a back-end body | as rule 9; the result has the `K` that the signature declares, which can be larger than the `K` of the arguments |
-| 5 | `let x = e` | `K(x) = K(e)`; an annotation may shrink it |
-| 6 | Assignment `x = e` | requires `K(e) ⊇ K(x)` |
-| 7 | `if c`, `while c`, `match c` | every place that acts in the body must be in `K(c)` and satisfy `Branch` |
-| 8 | Field access `s.f` | `K` = place of the field |
-| 9 | Call `g@(...)(args)` | the places `g` runs on must be a subset of `C`; the place arguments of `g`, in both lists, must be pairwise different and each must have the place type of its parameter (section 6.1); each argument must be known wherever its parameter requires; bounds of `g` must hold |
-| 10 | Narrowing `@x { }` | `x ⊆ C`; inside, the context is `x`; other places rest for the block's duration |
+| 2 | Variable `x` | `K = K(x) ∩ C`; empty is an error |
+| 3 | Field access `s.f` | `K` = the places of the field that are in `C`; empty is an error |
+| 4 | Built-in operator | `K` = intersection of the operands' `K`; empty is an error. Each place computes its own copy. |
+| 5 | Device op `@d.op(args)` | `d ∈ C`; `d ∈ K(arg)` for each argument; result `K = {d}` |
+| 6 | Call `g@(...)(args)` | the checks of section 5.4 hold, with the places of `[...]` included in checks 2 and 3; each argument is known wherever its parameter requires; the bounds of `g` hold |
+| 7 | Call of a function with a back-end body | as rule 6; the result has the `K` that the signature declares, which can be larger than the `K` of the arguments |
+| 8 | `let x = e` | `K(x) = K(e)` |
+| 9 | Assignment `x = e` | `K(e) ⊇ K(x)` |
+| 10 | `if c`, `while c`, `match c` | every place that acts in the body must be in `K(c)` and satisfy `Branch` |
+| 11 | Narrowing `@x { }` | `x ⊆ C`; inside, the context is `x`; other places rest for the block's duration |
 
 A place *acts* in a region if the region contains a device operation on it or
 a call to a function that runs on it.
+
+**Values and bindings.** Rules 2, 8 and 9 are for local and shared values
+(section 3). For these values, `K(e)` is a non-empty subset of `C`. A
+distributed value is **(open)** (open point 19).
+
+- A read gives only the places of the context (rule 2). In
+  `@a { let y = x; }` with `x` known on `{a, b}`, `K(y) = {a}`, because `b`
+  does not run this `let`.
+- A `let` gives the variable only to the places of `K(e)` (rule 8). An
+  annotation may shrink `K(x)` **(open)** (open point 18).
+- An assignment to `x` is accepted only where `C ⊇ K(x)`, because
+  `K(e) ⊆ C`. So a narrowing block cannot assign a variable that more places
+  know, and the copies of a shared value stay identical.
+- A built-in statement that every place of `C` runs requires `K(e) = C`.
+- A value that cannot be copied requires `|K(e)| = 1`.
+
+`specification.md` gives these statements and these values. In its language
+every expression has `K = C`, so only the check on values that cannot be
+copied can fail.
 
 **Time.** The current time `now` is a value with its own `K`.
 
@@ -416,11 +479,13 @@ a call to a function that runs on it.
 **Calls across contexts.**
 
 - Device code cannot call a host function.
-- Host code cannot call a device function. It can only take its parts
-  (section 9) and pass them to library code (section 10).
-- A function that runs on one place can be called with no `@`, as `bright(n)`
-  (section 5.4). If the arguments are shared on a set `S`, each place in `S`
-  runs its own instance and the result is known on `S`.
+- Host code cannot call a device function **(open)**. It can only take its
+  parts (section 9) and pass them to library code (section 10).
+- In a call with no `@` to a function that runs on one place (section 5.4),
+  if the arguments are shared on a set `S`, each place in `S` runs its own
+  instance and the result is known on `S` **(open)**.
+
+Open point 17 describes both.
 
 ## 9. Projection
 
@@ -454,9 +519,9 @@ ping@(a, b).@a         // after the places are given
 
 Places are never concrete. The language does not define which hardware plays a
 role. Library code decides this at run time, and sends each part to its
-hardware. The back end gives only the primitive that sends one part
-(section 13, item 6). A value that refers to hardware is an ordinary value, of
-a type that the library defines.
+hardware. The back end gives only the primitive that sends one part. A value
+that refers to hardware is an ordinary value, of a type that the library
+defines.
 
 For such a library, the language provides so far:
 
@@ -488,7 +553,7 @@ Not checked by the language:
 - whether the hardware is connected as the library functions assume.
 
 Library code can check these at run time. What the language still lacks for
-such a library is listed in section 13, item 6.
+such a library is listed in open point 6.
 
 ## 11. Compiler passes
 
@@ -496,7 +561,7 @@ such a library is listed in section 13, item 6.
 2. Type checking, with places ignored (`Int@a` and `Int@b` are both `Int`).
 3. Place pass: apply defaults, infer `K`, place arguments and the type
    parameters that occur only as place types, check section 8 and the
-   distinctness and place types of place arguments (section 6.1).
+   distinctness and place types of place arguments (sections 6.1 and 6.2).
 4. Projection.
 5. Lowering per place type.
 
@@ -544,7 +609,7 @@ any place-generic host function:
 
 ```
 fn main() {
-  parts(shot);   // seq and det are fresh roles (section 13, item 4)
+  parts(shot);   // seq and det are fresh roles (open point 4)
 }
 ```
 
@@ -553,107 +618,12 @@ Rejected by the place pass:
 ```
 let n = @det.count(20us);
 if n > 12 { @seq.pulse(mot, 1ms); }
-// rule 7: seq acts in a branch on `n`, which only det knows
+// rule 10: seq acts in a branch on `n`, which only det knows
 
 let s = shot@(seq, det)(5);
 s.tries + s.counts
-// rule 3: no place knows both operands
+// rule 4: no place knows both operands
 ```
 
 In the loop, the iteration count is only known at run time, yet `now` stays
 shared because the condition is shared and `send` has a fixed duration.
-
-## 13. Open points
-
-1. **Device-operation receiver.** `@seq.pulse(...)` versus a bare name in
-   receiver position.
-2. **Functions with a back-end body.** How a back end provides the code for
-   each place type; how the duration is declared; how a part shows its side
-   of a call.
-3. **Projection spelling.** `f.@p` is a proposal. The same form is used
-   for the projection of a struct type.
-4. **Roles at the outermost host call.** A host function with no place
-   parameters can pass a place-generic function such as `shot` to a
-   place-generic host function. The places of both are unified but never bound
-   to anything concrete. They are treated as fresh roles, pairwise distinct.
-5. **Results on the host.** The type under which a located result such as `Shot`
-   is gathered and returned to host code.
-6. **Support for library code.** A library that sends parts to hardware needs
-   three things that are not specified yet:
-   - a type for a part on place `p`, for any signature;
-   - variadic place lists and a type parameter that takes places, to work for
-     any number of devices and any result type;
-   - one primitive per place type that sends a part to the hardware.
-7. **Kinds of type parameters.** Whether `T` in `Pair[T]@(p, q)` is place-free
-   (used as `T@p`) or located (used bare), and how that is declared.
-8. **Shared function types.** Whether `fn@{a, b}` is needed as a written type.
-9. **Implicit receiver.** A bare `count(t)` inside `fn atom@(det: Counter)`
-   standing for `@det.count(t)`. Deferred; compatible with section 11 since the
-   header is syntactic.
-10. **`host` as a place argument.** Forbidden for now (section 6.1). A place
-    with no place type could accept it. Then that place must also differ from
-    `host` wherever the item uses `host`. The place type of `host` is `Host`
-    (section 5.1).
-11. **Equal places.** Letting an item accept the same place for two of its
-    place parameters, for example `Pair[Int]@(a, a)`. The rules that ask
-    whether two places differ would then need an explicit `p != q` fact.
-    This would be an opt-out for one item; distinctness stays the default
-    (section 14). Deferred until a program needs it.
-12. **Place type parameters.** How a type parameter is declared to be a
-    place type, so that `p: Int` is rejected. One option is a root interface
-    that every device interface extends.
-13. **A place type with extra interfaces.** A place takes a place type or a
-    list of interfaces, not both. A form such as
-    `@(p: Artiq + Support[T])` would let a place with a named place type
-    carry a constraint. It is needed when a constraint between a parameter of
-    `[...]` and a place of `@(...)` must be written on the place
-    (section 6.1).
-14. **A parameter of `[...]` that depends on a place of `@(...)`.** Not
-    possible with the left-to-right order. If a program needs it, one
-    extension is to let `@(...)` refer to a place already declared in `[...]`,
-    as in `fn f[@p: Pulser, X: Carries[@p]]@(p)(x: X)`. Headers written
-    without it keep their meaning.
-15. **Unused place parameters.** Whether a place of `[...]` that no field or
-    parameter type mentions is an error.
-16. **Types that every device supports.** Whether some types, such as `Bool`
-    on a place that satisfies `Branch`, never create a `Support` requirement.
-    Section 6.3 assumes none.
-
-## 14. Rejected alternatives
-
-- `on (...)` headers and blocks as the carrier of places; replaced by `[...]`
-  and `@`.
-- Devices as leading call arguments, and the receiver form `(a, b).shot()`.
-- A default where a function runs on the place parameters it declares.
-- Groups of functions inheriting a place from an enclosing `@ { }`.
-- A trailing clause `fn atom() -> R on det`.
-- A prefix slot for the places of a function, as `@det fn atom()`. One slot,
-  after the generic list, is enough.
-- `where` clauses, which only declared links.
-- Links and crossings as language constructs. A crossing is a library
-  function with a back-end body.
-- Modules generic in places, as `mod tweezer[@seq, @det] { ... }`. Each item
-  declares its own place parameters.
-- Static `place` declarations.
-- Handles as a language concept, such as a built-in type `Handle[@a]`. A value
-  that refers to hardware is defined by a library.
-- Resolution that depends on the enclosing places.
-- Places as ordinary type parameters bounded by a device interface
-  (`[P: Pulser]`). The bound would carry rules that no other bound has, such as
-  distinctness, with no visible marker.
-- Places as ordinary variables. Types would depend on variables, and the
-  compiler cannot always see that two variables hold the same place.
-- An explicit `p != q` constraint as the default, in place of implicit
-  distinctness. Almost every item with two places would need one.
-- Generic parameters that range over interfaces. A place type is a type, so
-  `T` in `p: T` is an ordinary type parameter.
-- All places in `[...]`, as `Shot[@a, @c]`. A use site would not show whether
-  the value is located on a place or only mentions it.
-- Declaring a place in both lists, as `fn f[@p: Pulser]@(p)`. Each place is
-  declared once.
-- `f@p` as the spelling of projection. `@` means "located on", and `f@(a, c)`
-  gives the places of `f`.
-- One scope for the whole header, where a parameter can be used before its
-  declaration. A header is read in order.
-- A struct where all fields must have a place or none. The header of a struct
-  now gives the context of its fields.
