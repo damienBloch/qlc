@@ -31,3 +31,9 @@ functions to make tests more readable and avoid repeating boilerplate code.
 - As much check as possible should be done at compile time rather than at runtime.
 - Functions should be checked individually. A function body that typechecks should not raise any error when called in  
 a way that satisfies its signature.
+
+# Implementation workflow
+- Do not edit code directly. Once we agree on a design, write a complete brief
+  (files, interfaces, acceptance tests) and delegate it to the implementer subagent.
+- Review the subagent's diff yourself before reporting back, and send it back with
+  specific corrections if needed.
