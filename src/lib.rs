@@ -2,8 +2,8 @@
 //!
 //! The work is split in stages. Each stage consumes the output of the previous one:
 //! source text -> [`lexer`] -> tokens -> [`parser`] -> AST -> [`resolver`] -> resolved AST
-//! -> [`typechecker`] -> typed AST -> [`linearity`] check -> [`places`] check -> [`projection`]
-//! -> parts IR -> [`interpreter`].
+//! -> [`typechecker`] -> typed AST -> [`linearity`] check -> [`places`] -> placed IR
+//! -> [`projection`] -> parts IR -> [`interpreter`].
 //! See `docs/architecture.md` for details.
 
 pub mod ast;
@@ -12,6 +12,7 @@ pub mod lexer;
 pub mod linearity;
 pub mod parser;
 pub mod parts_ir;
+pub mod placed_ir;
 pub mod places;
 pub mod projection;
 pub mod resolved_ast;
@@ -52,10 +53,10 @@ pub fn run_source(source: &str, output: &mut impl Write) -> Result<(), Error> {
     let tokens = lexer::tokenize(source).map_err(Error::Lex)?;
     let program = parser::parse(&tokens).map_err(Error::Parse)?;
     let program = resolver::resolve(program).map_err(Error::Resolve)?;
-    let program = typechecker::check(program).map_err(Error::Type)?;
-    linearity::check(&program).map_err(Error::Linearity)?;
-    places::check(&program).map_err(Error::Place)?;
-    let program = projection::project(&program);
+    let typed_program = typechecker::check(program).map_err(Error::Type)?;
+    linearity::check(&typed_program).map_err(Error::Linearity)?;
+    let placed_program = places::check(&typed_program).map_err(Error::Place)?;
+    let program = projection::project(&placed_program);
     interpreter::run(&program, output);
     Ok(())
 }

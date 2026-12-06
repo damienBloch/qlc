@@ -1,13 +1,11 @@
 //! The projection splits each function into parts, one for each place it runs on.
 //!
-//! The part on a place has the statements of the function in order.
-//! A block is replaced by its statements if the place is one of the places of the block,
-//! and removed otherwise. So the parts have no blocks.
+//! The part on a place has the statements of the function whose places contain this place, in order.
 //! Each part has the number of variables of the whole function,
 //! even if some of these variables are set only in the parts on other places.
 
 use crate::parts_ir::{self, Part};
-use crate::typed_ast::{Expression, Function, LocatedPlaceId, Program, Statement};
+use crate::placed_ir::{Expression, Function, LocatedPlaceId, Program, Statement, StatementKind};
 
 /// Returns `program` with each function split into parts.
 pub fn project(program: &Program) -> parts_ir::Program {
@@ -34,25 +32,23 @@ fn project_statements(
     part_body: &mut Vec<parts_ir::Statement>,
 ) {
     for statement in statements {
-        match statement {
-            Statement::Print(value) => {
+        if !statement.places.contains(&place) {
+            continue;
+        }
+        match &statement.kind {
+            StatementKind::Print(value) => {
                 part_body.push(parts_ir::Statement::Print(project_expression(value)))
             }
-            Statement::Delete(value) => {
+            StatementKind::Delete(value) => {
                 part_body.push(parts_ir::Statement::Delete(project_expression(value)))
             }
-            Statement::Join(value) => {
+            StatementKind::Join(value) => {
                 part_body.push(parts_ir::Statement::Join(project_expression(value)))
             }
-            Statement::Let { variable, value } => part_body.push(parts_ir::Statement::Let {
+            StatementKind::Let { variable, value } => part_body.push(parts_ir::Statement::Let {
                 variable: *variable,
                 value: project_expression(value),
             }),
-            Statement::Narrow { places, body } => {
-                if places.contains(&place) {
-                    project_statements(body, place, part_body);
-                }
-            }
         }
     }
 }
@@ -72,7 +68,7 @@ fn project_expression(expression: &Expression) -> parts_ir::Expression {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::typed_ast::{FunctionId, Header, LocatedPlace, Variable, VariableId};
+    use crate::placed_ir::{FunctionId, Header, LocatedPlace, Variable, VariableId};
     use crate::types::Type;
 
     /// A function located on the host, with the body `body` and one variable of type `Int`.
@@ -97,9 +93,17 @@ mod tests {
         }
     }
 
-    /// A statement that sets the variable to `value`.
-    fn let_integer(value: i64) -> Statement {
-        Statement::Let {
+    /// A statement of kind `kind` run by the places `places`, given by their ids.
+    fn on(places: &[usize], kind: StatementKind) -> Statement {
+        Statement {
+            places: places.iter().map(|&place| LocatedPlaceId(place)).collect(),
+            kind,
+        }
+    }
+
+    /// A statement kind that sets the variable to `value`.
+    fn let_integer(value: i64) -> StatementKind {
+        StatementKind::Let {
             variable: VariableId(0),
             value: Expression::Integer(value),
         }
@@ -126,8 +130,11 @@ mod tests {
     #[test]
     fn function_on_host_gives_one_part_with_the_same_statements() {
         let body = vec![
-            let_integer(1),
-            Statement::Print(Expression::Variable(VariableId(0))),
+            on(&[0], let_integer(1)),
+            on(
+                &[0],
+                StatementKind::Print(Expression::Variable(VariableId(0))),
+            ),
         ];
         let program = Program::new(vec![host_function("main", body)], FunctionId(0));
 
@@ -146,8 +153,8 @@ mod tests {
         let header = Header::new("hello".to_string(), vec![], vec![place("a"), place("b")]);
         let program = Program::new(
             vec![
-                host_function("main", vec![let_integer(0)]),
-                function_with(header, vec![let_integer(1)]),
+                host_function("main", vec![on(&[0], let_integer(0))]),
+                function_with(header, vec![on(&[0, 1], let_integer(1))]),
             ],
             FunctionId(0),
         );
@@ -159,17 +166,9 @@ mod tests {
         assert_eq!(project(&program).functions()[1].parts(), expected_parts);
     }
 
-    /// A block on the places `places`, given by their ids, with the body `body`.
-    fn narrow(places: &[usize], body: Vec<Statement>) -> Statement {
-        Statement::Narrow {
-            places: places.iter().map(|&place| LocatedPlaceId(place)).collect(),
-            body,
-        }
-    }
-
-    /// A statement that prints the integer `value`.
-    fn print(value: i64) -> Statement {
-        Statement::Print(Expression::Integer(value))
+    /// A statement kind that prints the integer `value`.
+    fn print(value: i64) -> StatementKind {
+        StatementKind::Print(Expression::Integer(value))
     }
 
     /// The projection of a `print(value)` statement.
@@ -188,7 +187,7 @@ mod tests {
         let header = Header::new("f".to_string(), vec![], located_on);
         let program = Program::new(
             vec![
-                host_function("main", vec![let_integer(0)]),
+                host_function("main", vec![on(&[0], let_integer(0))]),
                 Function::new(header, body, vec![]),
             ],
             FunctionId(0),
@@ -202,44 +201,32 @@ mod tests {
     }
 
     #[test]
-    fn block_on_one_place_is_only_in_the_part_of_this_place() {
+    fn statement_on_one_place_is_only_in_the_part_of_this_place() {
         assert_parts(
             &["a", "b"],
-            vec![narrow(&[1], vec![print(1)])],
+            vec![on(&[1], print(1))],
             vec![vec![], vec![projected_print(1)]],
         );
     }
 
     #[test]
-    fn nested_blocks_are_in_the_parts_of_their_places() {
-        assert_parts(
-            &["a", "b", "c"],
-            vec![narrow(
-                &[0, 1],
-                vec![print(1), narrow(&[1], vec![print(2)])],
-            )],
-            vec![
-                vec![projected_print(1)],
-                vec![projected_print(1), projected_print(2)],
-                vec![],
-            ],
-        );
-    }
-
-    #[test]
-    fn block_on_all_places_is_in_every_part() {
+    fn statement_on_all_places_is_in_every_part() {
         assert_parts(
             &["a", "b"],
-            vec![narrow(&[1, 0], vec![print(1)])],
+            vec![on(&[0, 1], print(1))],
             vec![vec![projected_print(1)], vec![projected_print(1)]],
         );
     }
 
     #[test]
-    fn statements_around_a_block_keep_their_order() {
+    fn statements_keep_their_order_in_each_part() {
         assert_parts(
             &["a", "b"],
-            vec![print(1), narrow(&[0], vec![print(2)]), print(3)],
+            vec![
+                on(&[0, 1], print(1)),
+                on(&[0], print(2)),
+                on(&[0, 1], print(3)),
+            ],
             vec![
                 vec![projected_print(1), projected_print(2), projected_print(3)],
                 vec![projected_print(1), projected_print(3)],
@@ -251,8 +238,8 @@ mod tests {
     fn every_function_is_projected_and_main_is_kept() {
         let program = Program::new(
             vec![
-                host_function("helper", vec![let_integer(1)]),
-                host_function("main", vec![let_integer(2)]),
+                host_function("helper", vec![on(&[0], let_integer(1))]),
+                host_function("main", vec![on(&[0], let_integer(2))]),
             ],
             FunctionId(1),
         );

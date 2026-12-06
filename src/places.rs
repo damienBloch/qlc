@@ -1,9 +1,12 @@
-//! The place checker is the sixth stage. It checks where the values of the typed AST are known.
+//! The place checker is the sixth stage. It checks where the values of the typed AST are known
+//! and produces the placed IR.
 //!
 //! The context of a statement is the list of places that run it.
 //! The context of the body of a function is the places the function is located on.
 //! Inside a block, the context is the places of the block.
 //! Each place of a block must be in the context around the block.
+//! In the placed IR, a statement has the places of its context.
+//! A block gives no statement of its own: its statements get the places of the block.
 //!
 //! A value is known by every place of the context where it is created.
 //! A value of kind `Resource` cannot be copied, so it cannot be known by several places.
@@ -17,6 +20,7 @@
 
 use std::fmt;
 
+use crate::placed_ir;
 use crate::typed_ast::{Expression, Function, LocatedPlaceId, PlaceType, Program, Statement};
 use crate::types::{Kind, Type};
 
@@ -65,45 +69,97 @@ impl fmt::Display for PlaceError {
     }
 }
 
-/// Checks where the values of `program` are known.
-pub fn check(program: &Program) -> Result<(), PlaceError> {
-    for function in program.functions() {
-        check_function(function, program)?;
-    }
-    Ok(())
+/// Checks where the values of `program` are known and returns the placed IR of `program`.
+pub fn check(program: &Program) -> Result<placed_ir::Program, PlaceError> {
+    let functions = program
+        .functions()
+        .iter()
+        .map(|function| check_function(function, program))
+        .collect::<Result<_, _>>()?;
+    Ok(placed_ir::Program::new(functions, program.main()))
 }
 
-fn check_function(function: &Function, program: &Program) -> Result<(), PlaceError> {
+fn check_function(
+    function: &Function,
+    program: &Program,
+) -> Result<placed_ir::Function, PlaceError> {
     let located_on = (0..function.header().located_on().len())
         .map(LocatedPlaceId)
         .collect::<Vec<_>>();
-    check_statements(function.body(), &located_on, function, program)
+    let mut body = Vec::new();
+    check_statements(function.body(), &located_on, function, program, &mut body)?;
+    let variables = function
+        .variables()
+        .iter()
+        .map(|variable| placed_ir::Variable {
+            name: variable.name.clone(),
+            variable_type: variable.variable_type,
+        })
+        .collect();
+    Ok(placed_ir::Function::new(
+        function.header().clone(),
+        body,
+        variables,
+    ))
 }
 
-/// Checks `statements`, which are in the body of `function`.
+/// Checks `statements`, which are in the body of `function`,
+/// and appends their placed IR to `placed_body`.
 /// `context` is the list of places that run `statements`.
 fn check_statements(
     statements: &[Statement],
     context: &[LocatedPlaceId],
     function: &Function,
     program: &Program,
+    placed_body: &mut Vec<placed_ir::Statement>,
 ) -> Result<(), PlaceError> {
     for statement in statements {
-        match statement {
-            Statement::Print(value)
-            | Statement::Delete(value)
-            | Statement::Join(value)
-            | Statement::Let { variable: _, value } => {
-                check_thread(value, function, program)?;
-                check_resource(value, context, function)?;
+        let kind = match statement {
+            Statement::Print(value) => placed_ir::StatementKind::Print(check_expression(
+                value, context, function, program,
+            )?),
+            Statement::Delete(value) => placed_ir::StatementKind::Delete(check_expression(
+                value, context, function, program,
+            )?),
+            Statement::Join(value) => {
+                placed_ir::StatementKind::Join(check_expression(value, context, function, program)?)
             }
+            Statement::Let { variable, value } => placed_ir::StatementKind::Let {
+                variable: *variable,
+                value: check_expression(value, context, function, program)?,
+            },
             Statement::Narrow { places, body } => {
                 check_block_places(places, context, function)?;
-                check_statements(body, places, function, program)?;
+                check_statements(body, places, function, program, placed_body)?;
+                continue;
             }
-        }
+        };
+        let mut places = context.to_vec();
+        places.sort_by_key(|place| place.0);
+        placed_body.push(placed_ir::Statement { places, kind });
     }
     Ok(())
+}
+
+/// Checks `expression`, which is in the body of `function`, and returns its placed IR.
+/// `context` is the list of places that run `expression`.
+fn check_expression(
+    expression: &Expression,
+    context: &[LocatedPlaceId],
+    function: &Function,
+    program: &Program,
+) -> Result<placed_ir::Expression, PlaceError> {
+    check_thread(expression, function, program)?;
+    check_resource(expression, context, function)?;
+    Ok(match expression {
+        Expression::Integer(value) => placed_ir::Expression::Integer(*value),
+        Expression::Variable(variable) => placed_ir::Expression::Variable(*variable),
+        Expression::NewSimDevice => placed_ir::Expression::NewSimDevice,
+        Expression::NewThread { function, place } => placed_ir::Expression::NewThread {
+            function: *function,
+            place: *place,
+        },
+    })
 }
 
 /// Checks that each of `places`, the places of a block in the body of `function`,
@@ -203,6 +259,16 @@ mod tests {
         body: Vec<Statement>,
         variables: &[(&str, Type)],
     ) -> Result<(), PlaceError> {
+        check(&program_with_f(located_on, body, variables)).map(|_| ())
+    }
+
+    /// A program with an empty `main` and a function `f` located on `located_on`,
+    /// with the body `body` and the variables `variables`, given by their name and type.
+    fn program_with_f(
+        located_on: Vec<LocatedPlace>,
+        body: Vec<Statement>,
+        variables: &[(&str, Type)],
+    ) -> Program {
         let variables = variables
             .iter()
             .map(|(name, variable_type)| Variable {
@@ -211,7 +277,7 @@ mod tests {
             })
             .collect();
         let f = Function::new(header("f", located_on), body, variables);
-        check(&Program::new(vec![empty_main(), f], FunctionId(0)))
+        Program::new(vec![empty_main(), f], FunctionId(0))
     }
 
     /// The header of a function named `name` located on `located_on`, with no generic parameters.
@@ -286,7 +352,7 @@ mod tests {
             vec![Statement::Join(thread)],
             vec![],
         );
-        check(&Program::new(vec![empty_main(), f, spawner], FunctionId(0)))
+        check(&Program::new(vec![empty_main(), f, spawner], FunctionId(0))).map(|_| ())
     }
 
     #[test]
@@ -451,5 +517,82 @@ mod tests {
             check_f(vec![a(), b()], body, &[("d", Type::SimDevice)]),
             Err(sim_device_error())
         );
+    }
+
+    /// Checks that a function `f` without variables, located on `located_on` and with the body `body`,
+    /// has the placed body `expected_body`.
+    fn assert_placed_body(
+        located_on: Vec<LocatedPlace>,
+        body: Vec<Statement>,
+        expected_body: Vec<placed_ir::Statement>,
+    ) {
+        let program = program_with_f(located_on, body, &[]);
+        let placed = check(&program).expect("the program should be accepted");
+        assert_eq!(placed.function(FunctionId(1)).body(), expected_body);
+    }
+
+    /// The placed IR of a statement that prints the integer `value`,
+    /// run by the places `places`, given by their ids.
+    fn placed_print(places: &[usize], value: i64) -> placed_ir::Statement {
+        placed_ir::Statement {
+            places: places.iter().map(|&place| LocatedPlaceId(place)).collect(),
+            kind: placed_ir::StatementKind::Print(placed_ir::Expression::Integer(value)),
+        }
+    }
+
+    #[test]
+    fn statement_in_the_body_gets_all_the_places_of_the_function() {
+        assert_placed_body(
+            vec![a(), b()],
+            vec![print(1)],
+            vec![placed_print(&[0, 1], 1)],
+        );
+    }
+
+    #[test]
+    fn statement_in_a_nested_block_gets_the_places_of_the_innermost_block() {
+        let body = vec![narrow(&[0, 1], vec![narrow(&[1], vec![print(1)])])];
+        assert_placed_body(
+            vec![a(), b(), place("c")],
+            body,
+            vec![placed_print(&[1], 1)],
+        );
+    }
+
+    #[test]
+    fn block_on_places_in_decreasing_order_gives_places_in_increasing_order() {
+        let body = vec![narrow(&[1, 0], vec![print(1)])];
+        assert_placed_body(vec![a(), b()], body, vec![placed_print(&[0, 1], 1)]);
+    }
+
+    #[test]
+    fn statements_around_a_block_keep_their_order() {
+        let body = vec![print(1), narrow(&[0], vec![print(2)]), print(3)];
+        assert_placed_body(
+            vec![a(), b()],
+            body,
+            vec![
+                placed_print(&[0, 1], 1),
+                placed_print(&[0], 2),
+                placed_print(&[0, 1], 3),
+            ],
+        );
+    }
+
+    #[test]
+    fn empty_block_gives_no_statement() {
+        assert_placed_body(vec![a(), b()], vec![narrow(&[0], vec![])], vec![]);
+    }
+
+    #[test]
+    fn placed_program_has_every_function_and_the_same_main() {
+        let f = Function::new(header("f", vec![a(), b()]), vec![print(1)], vec![]);
+        let program = Program::new(vec![f, empty_main()], FunctionId(1));
+
+        let placed = check(&program).expect("the program should be accepted");
+        let headers = program.functions().iter().map(Function::header);
+        let placed_headers = placed.functions().iter().map(placed_ir::Function::header);
+        assert!(headers.eq(placed_headers));
+        assert_eq!(placed.main(), FunctionId(1));
     }
 }

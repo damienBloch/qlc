@@ -16,6 +16,7 @@ flowchart LR
     ast["AST<br/>(ast::Program)"]
     rast["Resolved AST<br/>(resolved_ast::Program)"]
     tast["Typed AST<br/>(typed_ast::Program)"]
+    placed["Placed IR<br/>(placed_ir::Program)"]
     parts["Parts IR<br/>(parts_ir::Program)"]
     result["Result<br/>(exit code)"]
 
@@ -24,8 +25,8 @@ flowchart LR
     ast -- "resolver::resolve" --> rast
     rast -- "typechecker::check" --> tast
     tast -- "linearity::check" --> tast
-    tast -- "places::check" --> tast
-    tast -- "projection::project" --> parts
+    tast -- "places::check" --> placed
+    placed -- "projection::project" --> parts
     parts -- "interpreter::run" --> result
 ```
 
@@ -36,8 +37,8 @@ flowchart LR
 | Resolver     | `src/resolver.rs`    | `ast::Program`          | `resolved_ast::Program` |
 | Type checker | `src/typechecker.rs` | `resolved_ast::Program` | `typed_ast::Program`    |
 | Linearity    | `src/linearity.rs`   | `&typed_ast::Program`   | `()`                    |
-| Places       | `src/places.rs`      | `&typed_ast::Program`   | `()`                    |
-| Projection   | `src/projection.rs`  | `&typed_ast::Program`   | `parts_ir::Program`     |
+| Places       | `src/places.rs`      | `&typed_ast::Program`   | `placed_ir::Program`    |
+| Projection   | `src/projection.rs`  | `&placed_ir::Program`   | `parts_ir::Program`     |
 | Interpreter  | `src/interpreter.rs` | `&parts_ir::Program`    | `()`                    |
 
 The resolver checks the names of the program: function names must be unique,
@@ -93,7 +94,7 @@ A `ThreadHandle` is a resource, so each thread is joined exactly once with no ru
 It is a separate stage from the type checker, so that its algorithm can change
 without changing the type checker. For example, branches will need a flow analysis.
 
-The place checker checks where values are known. It only reads the typed AST.
+The place checker checks where values are known. It reads the typed AST and produces the placed IR.
 It tracks the context: the list of places that run a statement.
 The context of the body of a function is the places the function is located on.
 Inside a block, the context is the places of the block.
@@ -108,15 +109,15 @@ can create a thread (`PlaceError::ThreadOutsideHost`), and the part a thread run
 of place type `Thread` or with no place type (`PlaceError::ThreadOnHost`).
 These two rules depend on the header of the function, not on the context.
 The second rule keeps threads out of the parts that threads run.
-The place checker returns `()`.
+The placed IR is a program whose places have been checked.
+In the placed IR, each statement has the places that run it, and there are no blocks.
+A statement in a block gets the places of the block.
 
 The projection splits each function into **parts**, one for each place the function runs on.
 A part is the code of a function that one place runs. A place is a participant that runs code.
-The part on a place has the statements of the function in order.
-A block is replaced by its statements if the place is one of the places of the block,
-and removed otherwise. So the parts IR has no blocks.
+The part on a place has the statements that this place runs, in order.
 The parts IR refers to functions, variables and places by the same `FunctionId`, `VariableId`
-and `LocatedPlaceId` as the typed AST.
+and `LocatedPlaceId` as the placed IR.
 The parts of a function are indexed by their `LocatedPlaceId`.
 Each part stores its number of variables: the number of variables of the whole function.
 
@@ -134,7 +135,8 @@ A panic in a part is raised again in the host, so a bug in qlc is still reported
 
 The AST types are in `src/ast.rs`. They are shared by the parser and the resolver.
 The resolved AST types are in `src/resolved_ast.rs`. They are shared by the resolver and the type checker.
-The typed AST types are in `src/typed_ast.rs`. They are shared by the type checker, the linearity checker, the place checker and the projection.
+The typed AST types are in `src/typed_ast.rs`. They are shared by the type checker, the linearity checker and the place checker.
+The placed IR types are in `src/placed_ir.rs`. They are shared by the place checker and the projection.
 The parts IR types are in `src/parts_ir.rs`. They are shared by the projection and the interpreter.
 Each of these representations has its own types for functions, statements and expressions.
 So each stage can store what it finds, and a stage does not depend on the representations of earlier stages.
@@ -162,7 +164,7 @@ There are two kinds of problems:
   Each representation checks its rules when it is built, in the constructors of its types.
   For example, `resolved_ast::Function::new` panics if a variable is read before it is set.
   So a bug is found in the stage that builds a wrong representation, not in a later stage.
-  The rules of each representation are listed in the documentation of its module.
+  The rules of each representation are listed in the documentation of its module or of its types.
 
 ## Command line
 
