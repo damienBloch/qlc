@@ -148,11 +148,11 @@ A `let` statement defines a variable and sets it to the value of its expression.
 
 Each value has a type. Each type has a kind: **Data** or **Resource**.
 
-| Type        | Kind     | Values                                                    |
-|-------------|----------|-----------------------------------------------------------|
-| `Int`       | Data     | signed 64-bit integers                                    |
-| `SimDevice` | Resource | simulated devices, which have no operations other than creation and deletion |
-| `Thread`    | Resource | threads that run one part of a function                   |
+| Type           | Kind     | Values                                                    |
+|----------------|----------|-----------------------------------------------------------|
+| `Int`          | Data     | signed 64-bit integers                                    |
+| `SimDevice`    | Resource | simulated devices, which have no operations other than creation and deletion |
+| `ThreadHandle` | Resource | handles of threads that run one part of a function        |
 
 The type of each expression:
 
@@ -160,7 +160,7 @@ The type of each expression:
 |---------------|----------------------------------------|
 | integer       | `Int`                                  |
 | `sim_device()`| `SimDevice`                            |
-| `thread(f@a)` | `Thread`                               |
+| `thread(f@a)` | `ThreadHandle`                         |
 | identifier    | the type of the variable it refers to  |
 
 The type of a variable is the type of the expression of its `let`.
@@ -171,7 +171,7 @@ The statements accept these types. Any other type is an error.
 |-------------|------------------------|
 | `print(e);` | `Int`                  |
 | `delete(e);`| `SimDevice`            |
-| `join(e);`  | `Thread`               |
+| `join(e);`  | `ThreadHandle`         |
 | `let x = e;`| any type               |
 
 ## Resources

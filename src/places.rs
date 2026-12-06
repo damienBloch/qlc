@@ -123,7 +123,7 @@ fn expression_type(expression: &Expression, function: &Function) -> Type {
     match expression {
         Expression::Integer(_) => Type::Int,
         Expression::NewSimDevice => Type::SimDevice,
-        Expression::NewThread { .. } => Type::Thread,
+        Expression::NewThread { .. } => Type::ThreadHandle,
         Expression::Variable(variable) => {
             function
                 .variables()

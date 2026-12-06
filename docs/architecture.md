@@ -66,10 +66,10 @@ There are three types:
 
 - `Int`, a 64-bit signed integer, of kind `Data`;
 - `SimDevice`, a simulated device, of kind `Resource`;
-- `Thread`, a thread that runs one part of a function, of kind `Resource`.
+- `ThreadHandle`, a handle to a thread that runs one part of a function, of kind `Resource`.
 
 The type checker checks that `print` gets an `Int`, `delete` gets a `SimDevice`
-and `join` gets a `Thread`. Otherwise it reports a `TypeError::Mismatch`.
+and `join` gets a `ThreadHandle`. Otherwise it reports a `TypeError::Mismatch`.
 
 The linearity checker checks how resources are used. It only reads the typed AST.
 Reading a variable whose type is of kind `Resource` moves its value,
@@ -79,7 +79,7 @@ Otherwise the linearity checker reports a `LinearityError::UseAfterMove`.
 The value of each such variable must be moved before the end of its function.
 Otherwise the linearity checker reports a `LinearityError::ValueNotUsed`.
 So each resource is used exactly once.
-A `Thread` is a resource, so each thread is joined exactly once with no rule of its own.
+A `ThreadHandle` is a resource, so each thread is joined exactly once with no rule of its own.
 It is a separate stage from the type checker, so that its algorithm can change
 without changing the type checker. For example, branches will need a flow analysis.
 

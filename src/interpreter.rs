@@ -54,7 +54,7 @@ fn run_part<'scope, 'env>(
                     Value::Thread(thread) => output
                         .write_all(&threads.join(thread))
                         .expect("writing the program output should succeed"),
-                    _ => panic!("the type checker should ensure that `join` gets a `Thread`"),
+                    _ => panic!("the type checker should ensure that `join` gets a `ThreadHandle`"),
                 }
             }
             Statement::Let { variable, value } => {

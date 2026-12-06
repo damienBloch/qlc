@@ -3,7 +3,7 @@
 //!
 //! The type of a variable is the type of the value of its `let`.
 //! `print` only accepts an `Int`, `delete` only accepts a `SimDevice`
-//! and `join` only accepts a `Thread`.
+//! and `join` only accepts a `ThreadHandle`.
 
 use std::fmt;
 
@@ -78,7 +78,7 @@ fn check_statement(
         }
         resolved_ast::Statement::Join(value) => {
             let (value, value_type) = check_expression(value, variable_types);
-            expect_type(value_type, Type::Thread)?;
+            expect_type(value_type, Type::ThreadHandle)?;
             Ok(typed_ast::Statement::Join(value))
         }
         resolved_ast::Statement::Let { variable, value } => {
@@ -116,7 +116,7 @@ fn check_expression(
         }
         resolved_ast::Expression::NewThread { function, place } => (
             typed_ast::Expression::NewThread { function, place },
-            Type::Thread,
+            Type::ThreadHandle,
         ),
         resolved_ast::Expression::Variable(variable) => (
             typed_ast::Expression::Variable(variable),
@@ -257,7 +257,7 @@ mod tests {
             resolved_ast::Statement::Join(resolved_ast::Expression::Variable(VariableId(0))),
         ];
         let program = check_main_with_work(body, 1).expect("the program should have no type error");
-        assert_eq!(main_variable_types(&program), [Type::Thread]);
+        assert_eq!(main_variable_types(&program), [Type::ThreadHandle]);
     }
 
     #[test]
@@ -270,7 +270,7 @@ mod tests {
                 .err()
                 .expect("the program should have a type error"),
             TypeError::Mismatch {
-                expected: Type::Thread,
+                expected: Type::ThreadHandle,
                 found: Type::Int,
             }
         );
