@@ -488,8 +488,7 @@ shared because the condition is shared and the crossing has a fixed latency.
    place-generic host function. The places of both are unified but never bound
    to anything concrete. They are treated as fresh roles, pairwise distinct;
    how link constraints on them are discharged at run time needs a precise
-   rule. When a place is declared with an interface, no rule fixes its device
-   type, but lowering (section 11) needs one.
+   rule.
 5. **Results on the host.** The type under which a placed result such as `Shot`
    is gathered and returned to host code.
 6. **Support for library code.** A library that sends parts to hardware needs
