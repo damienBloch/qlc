@@ -11,11 +11,12 @@
 //! located_place    = identifier [ ":" identifier ]
 //! place            = "@" identifier
 //! block            = "{" statement* "}"
-//! statement        = print | delete | join | let
+//! statement        = print | delete | join | let | narrow
 //! print            = "print" "(" expression ")" ";"
 //! delete           = "delete" "(" expression ")" ";"
 //! join             = "join" "(" expression ")" ";"
 //! let              = "let" identifier "=" expression ";"
+//! narrow           = "@" ( identifier | "(" identifier { "," identifier } ")" ) block
 //! expression       = integer | identifier | sim_device | thread
 //! sim_device       = "sim_device" "(" ")"
 //! thread           = "thread" "(" identifier "@" identifier ")"
@@ -157,8 +158,24 @@ impl<'a> Parser<'a> {
             Some(Token::Delete) => self.parse_delete(),
             Some(Token::Join) => self.parse_join(),
             Some(Token::Let) => self.parse_let(),
+            Some(Token::At) => self.parse_narrow(),
             found => Err(unexpected("statement", found)),
         }
+    }
+
+    /// Parses a narrowing block, such as `@a { ... }` or `@(a, b) { ... }`.
+    fn parse_narrow(&mut self) -> Result<Statement, ParseError> {
+        self.expect(&Token::At)?;
+        let places = if self.peek() == Some(&Token::OpenParen) {
+            self.expect(&Token::OpenParen)?;
+            let places = self.parse_comma_separated(Self::expect_identifier)?;
+            self.expect(&Token::CloseParen)?;
+            places
+        } else {
+            vec![self.expect_identifier()?]
+        };
+        let body = self.parse_block()?;
+        Ok(Statement::Narrow { places, body })
     }
 
     fn parse_print(&mut self) -> Result<Statement, ParseError> {
@@ -711,6 +728,100 @@ mod tests {
             Err(ParseError::UnexpectedToken {
                 expected: "`@`".to_string(),
                 found: Token::CloseParen,
+            })
+        );
+    }
+
+    /// A narrowing block on the places named `places`, with the body `body`.
+    fn narrow(places: &[&str], body: Vec<Statement>) -> Statement {
+        Statement::Narrow {
+            places: names(places),
+            body,
+        }
+    }
+
+    #[test]
+    fn block_on_one_place() {
+        assert_eq!(
+            parse_body("fn main() { @a { print(1); } }"),
+            Ok(vec![narrow(&["a"], vec![print(1)])])
+        );
+    }
+
+    #[test]
+    fn block_on_several_places() {
+        assert_eq!(
+            parse_body("fn main() { @(a, b) { print(1); } }"),
+            Ok(vec![narrow(&["a", "b"], vec![print(1)])])
+        );
+    }
+
+    #[test]
+    fn block_on_one_place_in_parentheses() {
+        assert_eq!(
+            parse_body("fn main() { @(a) { } }"),
+            Ok(vec![narrow(&["a"], vec![])])
+        );
+    }
+
+    #[test]
+    fn nested_blocks() {
+        assert_eq!(
+            parse_body("fn main() { @(a, b) { @b { print(1); } } }"),
+            Ok(vec![narrow(
+                &["a", "b"],
+                vec![narrow(&["b"], vec![print(1)])]
+            )])
+        );
+    }
+
+    #[test]
+    fn statements_before_and_after_a_block() {
+        assert_eq!(
+            parse_body("fn main() { print(1); @a { print(2); } print(3); }"),
+            Ok(vec![print(1), narrow(&["a"], vec![print(2)]), print(3)])
+        );
+    }
+
+    #[test]
+    fn block_without_a_place_is_an_error() {
+        assert_eq!(
+            parse_source("fn main() { @ { } }"),
+            Err(ParseError::UnexpectedToken {
+                expected: "identifier".to_string(),
+                found: Token::OpenBrace,
+            })
+        );
+    }
+
+    #[test]
+    fn block_with_an_empty_list_of_places_is_an_error() {
+        assert_eq!(
+            parse_source("fn main() { @() { } }"),
+            Err(ParseError::UnexpectedToken {
+                expected: "identifier".to_string(),
+                found: Token::CloseParen,
+            })
+        );
+    }
+
+    #[test]
+    fn block_without_braces_is_an_error() {
+        assert_eq!(
+            parse_source("fn main() { @a print(1); }"),
+            Err(ParseError::UnexpectedToken {
+                expected: "`{`".to_string(),
+                found: Token::Print,
+            })
+        );
+    }
+
+    #[test]
+    fn block_without_closing_brace_is_an_error() {
+        assert_eq!(
+            parse_source("fn main() { @a { print(1); }"),
+            Err(ParseError::UnexpectedEndOfInput {
+                expected: "`}`".to_string(),
             })
         );
     }

@@ -1,10 +1,13 @@
 //! The projection splits each function into parts, one for each place it runs on.
 //!
-//! Today every value of a function is known by every place the function runs on.
-//! So each part has the whole body of the function.
+//! The part on a place has the statements of the function in order.
+//! A block is replaced by its statements if the place is one of the places of the block,
+//! and removed otherwise. So the parts have no blocks.
+//! Each part has the number of variables of the whole function,
+//! even if some of these variables are set only in the parts on other places.
 
 use crate::parts_ir::{self, Part};
-use crate::typed_ast::{Expression, Function, Program, Statement};
+use crate::typed_ast::{Expression, Function, LocatedPlaceId, Program, Statement};
 
 /// Returns `program` with each function split into parts.
 pub fn project(program: &Program) -> parts_ir::Program {
@@ -14,26 +17,43 @@ pub fn project(program: &Program) -> parts_ir::Program {
 
 fn project_function(function: &Function) -> parts_ir::Function {
     let header = function.header();
-    let parts = header
-        .located_on()
-        .iter()
-        .map(|_| {
-            let body = function.body().iter().map(project_statement).collect();
+    let parts = (0..header.located_on().len())
+        .map(|index| {
+            let mut body = Vec::new();
+            project_statements(function.body(), LocatedPlaceId(index), &mut body);
             Part::new(body, function.variable_count())
         })
         .collect();
     parts_ir::Function::new(header.name().to_string(), parts)
 }
 
-fn project_statement(statement: &Statement) -> parts_ir::Statement {
-    match statement {
-        Statement::Print(value) => parts_ir::Statement::Print(project_expression(value)),
-        Statement::Delete(value) => parts_ir::Statement::Delete(project_expression(value)),
-        Statement::Join(value) => parts_ir::Statement::Join(project_expression(value)),
-        Statement::Let { variable, value } => parts_ir::Statement::Let {
-            variable: *variable,
-            value: project_expression(value),
-        },
+/// Appends to `part_body` the statements of `statements` that `place` runs.
+fn project_statements(
+    statements: &[Statement],
+    place: LocatedPlaceId,
+    part_body: &mut Vec<parts_ir::Statement>,
+) {
+    for statement in statements {
+        match statement {
+            Statement::Print(value) => {
+                part_body.push(parts_ir::Statement::Print(project_expression(value)))
+            }
+            Statement::Delete(value) => {
+                part_body.push(parts_ir::Statement::Delete(project_expression(value)))
+            }
+            Statement::Join(value) => {
+                part_body.push(parts_ir::Statement::Join(project_expression(value)))
+            }
+            Statement::Let { variable, value } => part_body.push(parts_ir::Statement::Let {
+                variable: *variable,
+                value: project_expression(value),
+            }),
+            Statement::Narrow { places, body } => {
+                if places.contains(&place) {
+                    project_statements(body, place, part_body);
+                }
+            }
+        }
     }
 }
 
@@ -137,6 +157,94 @@ mod tests {
             part(vec![projected_let_integer(1)]),
         ];
         assert_eq!(project(&program).functions()[1].parts(), expected_parts);
+    }
+
+    /// A block on the places `places`, given by their ids, with the body `body`.
+    fn narrow(places: &[usize], body: Vec<Statement>) -> Statement {
+        Statement::Narrow {
+            places: places.iter().map(|&place| LocatedPlaceId(place)).collect(),
+            body,
+        }
+    }
+
+    /// A statement that prints the integer `value`.
+    fn print(value: i64) -> Statement {
+        Statement::Print(Expression::Integer(value))
+    }
+
+    /// The projection of a `print(value)` statement.
+    fn projected_print(value: i64) -> parts_ir::Statement {
+        parts_ir::Statement::Print(parts_ir::Expression::Integer(value))
+    }
+
+    /// Checks that a function without variables, located on places named `located_on`
+    /// and with the body `body`, has a part on each place `i` with the body `expected_bodies[i]`.
+    fn assert_parts(
+        located_on: &[&str],
+        body: Vec<Statement>,
+        expected_bodies: Vec<Vec<parts_ir::Statement>>,
+    ) {
+        let located_on = located_on.iter().map(|name| place(name)).collect();
+        let header = Header::new("f".to_string(), vec![], located_on);
+        let program = Program::new(
+            vec![
+                host_function("main", vec![let_integer(0)]),
+                Function::new(header, body, vec![]),
+            ],
+            FunctionId(0),
+        );
+
+        let expected_parts: Vec<Part> = expected_bodies
+            .into_iter()
+            .map(|body| Part::new(body, 0))
+            .collect();
+        assert_eq!(project(&program).functions()[1].parts(), expected_parts);
+    }
+
+    #[test]
+    fn block_on_one_place_is_only_in_the_part_of_this_place() {
+        assert_parts(
+            &["a", "b"],
+            vec![narrow(&[1], vec![print(1)])],
+            vec![vec![], vec![projected_print(1)]],
+        );
+    }
+
+    #[test]
+    fn nested_blocks_are_in_the_parts_of_their_places() {
+        assert_parts(
+            &["a", "b", "c"],
+            vec![narrow(
+                &[0, 1],
+                vec![print(1), narrow(&[1], vec![print(2)])],
+            )],
+            vec![
+                vec![projected_print(1)],
+                vec![projected_print(1), projected_print(2)],
+                vec![],
+            ],
+        );
+    }
+
+    #[test]
+    fn block_on_all_places_is_in_every_part() {
+        assert_parts(
+            &["a", "b"],
+            vec![narrow(&[1, 0], vec![print(1)])],
+            vec![vec![projected_print(1)], vec![projected_print(1)]],
+        );
+    }
+
+    #[test]
+    fn statements_around_a_block_keep_their_order() {
+        assert_parts(
+            &["a", "b"],
+            vec![print(1), narrow(&[0], vec![print(2)]), print(3)],
+            vec![
+                vec![projected_print(1), projected_print(2), projected_print(3)],
+                vec![projected_print(1), projected_print(3)],
+            ],
+        );
     }
 
     #[test]

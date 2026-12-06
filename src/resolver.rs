@@ -18,6 +18,13 @@
 //! So `fn main()` and `fn main@(h: Host)()` are both valid.
 //! In `thread(f@a)`, `f` is a function of the program and `a` is a place `f` runs on,
 //! so the place name is resolved in the header of `f`, not in the enclosing function.
+//!
+//! In a block such as `@(a, b) { ... }`, each place name is resolved in the header
+//! of the enclosing function, in the same way: it must be a place the function runs on.
+//! A block cannot list a place twice.
+//! A variable defined in a block is visible only until the end of this block.
+//! A variable defined before a block is visible inside it.
+//! After a block, each name refers to the same variable as before the block.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -41,12 +48,15 @@ pub enum ResolveError {
     /// A function header declares a place with this name more than once.
     DuplicatePlaceParameter(String),
     /// In `thread(f@x)`, the header of `f` does not declare a place named `x`.
+    /// In a block `@x { ... }`, the header of the enclosing function does not declare a place named `x`.
     UnknownPlace(String),
     /// A function header gives a place a place type that does not exist.
     UnknownPlaceType(String),
     /// The `main` function has generic parameters,
     /// or it is not located on exactly one place of type `Host`.
     InvalidMainHeader,
+    /// A block lists the place with this name more than once.
+    DuplicatePlaceInBlock(String),
 }
 
 impl fmt::Display for ResolveError {
@@ -71,6 +81,9 @@ impl fmt::Display for ResolveError {
                 "the `main` function must have no generic parameters \
                  and be located on one place of type `Host`"
             ),
+            ResolveError::DuplicatePlaceInBlock(name) => {
+                write!(f, "place `@{name}` is listed more than once in a block")
+            }
         }
     }
 }
@@ -149,14 +162,11 @@ fn resolve_function(
     functions: &Functions,
     id: FunctionId,
 ) -> Result<resolved_ast::Function, ResolveError> {
+    let header = functions.header(id);
     let mut variables = Variables::default();
-    let body = function
-        .body
-        .into_iter()
-        .map(|statement| resolve_statement(statement, &mut variables, functions))
-        .collect::<Result<_, _>>()?;
+    let body = resolve_statements(function.body, header, &mut variables, functions)?;
     Ok(resolved_ast::Function::new(
-        functions.header(id).clone(),
+        header.clone(),
         body,
         variables.names,
     ))
@@ -197,10 +207,27 @@ fn check_no_duplicate_place_parameters<'a>(
     Ok(())
 }
 
-/// Resolves `statement`. `variables` contains the variables defined before it in its function.
+/// Resolves `statements`, which are in the function whose header is `header`.
+/// `variables` contains the variables visible before them.
+/// `functions` contains the header of every function of the program.
+fn resolve_statements(
+    statements: Vec<ast::Statement>,
+    header: &Header,
+    variables: &mut Variables,
+    functions: &Functions,
+) -> Result<Vec<resolved_ast::Statement>, ResolveError> {
+    statements
+        .into_iter()
+        .map(|statement| resolve_statement(statement, header, variables, functions))
+        .collect()
+}
+
+/// Resolves `statement`, which is in the function whose header is `header`.
+/// `variables` contains the variables visible before it.
 /// `functions` contains the header of every function of the program.
 fn resolve_statement(
     statement: ast::Statement,
+    header: &Header,
     variables: &mut Variables,
     functions: &Functions,
 ) -> Result<resolved_ast::Statement, ResolveError> {
@@ -221,6 +248,52 @@ fn resolve_statement(
             let variable = variables.define(name);
             Ok(resolved_ast::Statement::Let { variable, value })
         }
+        ast::Statement::Narrow { places, body } => {
+            let places = resolve_block_places(&places, header)?;
+            // The names defined in the block are visible only until the end of the block.
+            let names_before_block = variables.by_name.clone();
+            let body = resolve_statements(body, header, variables, functions)?;
+            variables.by_name = names_before_block;
+            Ok(resolved_ast::Statement::Narrow { places, body })
+        }
+    }
+}
+
+/// Resolves the places named `names` of a block, in the function whose header is `header`.
+fn resolve_block_places(
+    names: &[String],
+    header: &Header,
+) -> Result<Vec<LocatedPlaceId>, ResolveError> {
+    let mut places = Vec::new();
+    for name in names {
+        let place = lookup_located_place(header, name)?;
+        if places.contains(&place) {
+            return Err(ResolveError::DuplicatePlaceInBlock(name.clone()));
+        }
+        places.push(place);
+    }
+    Ok(places)
+}
+
+/// Resolves the place named `place_name` in `header`. It must be a place the function is located on.
+fn lookup_located_place(header: &Header, place_name: &str) -> Result<LocatedPlaceId, ResolveError> {
+    if let Some(index) = header
+        .located_on()
+        .iter()
+        .position(|place| place.name == place_name)
+    {
+        Ok(LocatedPlaceId(index))
+    } else if header
+        .generic_params()
+        .iter()
+        .any(|name| name == place_name)
+    {
+        Err(ResolveError::FunctionDoesNotRunOnPlace {
+            function: header.name().to_string(),
+            place: place_name.to_string(),
+        })
+    } else {
+        Err(ResolveError::UnknownPlace(place_name.to_string()))
     }
 }
 
@@ -284,32 +357,15 @@ impl Functions {
             .ids_by_name
             .get(function_name)
             .ok_or_else(|| ResolveError::UnknownFunction(function_name.to_string()))?;
-        let header = self.header(id);
-        if let Some(index) = header
-            .located_on()
-            .iter()
-            .position(|place| place.name == place_name)
-        {
-            Ok((id, LocatedPlaceId(index)))
-        } else if header
-            .generic_params()
-            .iter()
-            .any(|name| name == place_name)
-        {
-            Err(ResolveError::FunctionDoesNotRunOnPlace {
-                function: function_name.to_string(),
-                place: place_name.to_string(),
-            })
-        } else {
-            Err(ResolveError::UnknownPlace(place_name.to_string()))
-        }
+        let place = lookup_located_place(self.header(id), place_name)?;
+        Ok((id, place))
     }
 }
 
 /// The variables defined so far in a function.
 #[derive(Default)]
 struct Variables {
-    /// The variable that each name refers to.
+    /// The variable that each visible name refers to.
     by_name: HashMap<String, VariableId>,
     /// The name of each variable defined so far, indexed by its id.
     names: Vec<String>,
@@ -533,6 +589,170 @@ mod tests {
         resolve(program_with_work(body))
             .err()
             .expect("the program should be invalid")
+    }
+
+    /// Resolves a program with an empty `main` and the function `fn work[@c]@(a, b)()`
+    /// with the body `body`. Returns the resolved `work`.
+    fn resolve_work(body: Vec<ast::Statement>) -> Result<resolved_ast::Function, ResolveError> {
+        let mut work = ast_function_with_places("work", &["c"], Some(&["a", "b"]));
+        work.body = body;
+        let (mut functions, _) = resolve_with(work)?.into_parts();
+        Ok(functions.remove(1))
+    }
+
+    /// Like [`resolve_work`], for a valid program. Returns the body of `work`.
+    fn resolved_work_body(body: Vec<ast::Statement>) -> Vec<resolved_ast::Statement> {
+        let (_, body, _) = resolve_work(body)
+            .expect("the program should be valid")
+            .into_parts();
+        body
+    }
+
+    /// Like [`resolve_work`], for an invalid program. Returns the error.
+    fn error_in_work(body: Vec<ast::Statement>) -> ResolveError {
+        resolve_work(body)
+            .err()
+            .expect("the program should be invalid")
+    }
+
+    /// An AST block on the places named `places`, with the body `body`.
+    fn ast_narrow(places: &[&str], body: Vec<ast::Statement>) -> ast::Statement {
+        ast::Statement::Narrow {
+            places: places.iter().map(|name| name.to_string()).collect(),
+            body,
+        }
+    }
+
+    /// A resolved block on the places `places`, given by their ids, with the body `body`.
+    fn resolved_narrow(
+        places: &[usize],
+        body: Vec<resolved_ast::Statement>,
+    ) -> resolved_ast::Statement {
+        resolved_ast::Statement::Narrow {
+            places: places.iter().map(|&place| LocatedPlaceId(place)).collect(),
+            body,
+        }
+    }
+
+    #[test]
+    fn places_of_a_block_are_resolved_to_ids() {
+        assert_eq!(
+            resolved_work_body(vec![ast_narrow(&["b", "a"], vec![])]),
+            [resolved_narrow(&[1, 0], vec![])]
+        );
+    }
+
+    #[test]
+    fn block_on_an_unknown_place_is_an_error() {
+        assert_eq!(
+            error_in_work(vec![ast_narrow(&["z"], vec![])]),
+            ResolveError::UnknownPlace("z".to_string())
+        );
+    }
+
+    #[test]
+    fn block_on_a_generic_param_is_an_error() {
+        assert_eq!(
+            error_in_work(vec![ast_narrow(&["c"], vec![])]),
+            ResolveError::FunctionDoesNotRunOnPlace {
+                function: "work".to_string(),
+                place: "c".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn block_with_a_place_twice_is_an_error() {
+        assert_eq!(
+            error_in_work(vec![ast_narrow(&["a", "b", "a"], vec![])]),
+            ResolveError::DuplicatePlaceInBlock("a".to_string())
+        );
+    }
+
+    #[test]
+    fn variable_of_a_block_used_after_the_block_is_an_error() {
+        assert_eq!(
+            error_in_work(vec![
+                ast_narrow(&["a"], vec![ast_let("x", ast::Expression::Integer(1))]),
+                ast_print_variable("x"),
+            ]),
+            ResolveError::UnknownVariable("x".to_string())
+        );
+    }
+
+    #[test]
+    fn variable_defined_before_a_block_is_visible_in_the_block() {
+        assert_eq!(
+            resolved_work_body(vec![
+                ast_let("x", ast::Expression::Integer(1)),
+                ast_narrow(&["a"], vec![ast_print_variable("x")]),
+            ]),
+            [
+                resolved_let_integer(0, 1),
+                resolved_narrow(&[0], vec![resolved_print_variable(0)]),
+            ]
+        );
+    }
+
+    #[test]
+    fn variable_shadowed_in_a_block_is_visible_again_after_the_block() {
+        assert_eq!(
+            resolved_work_body(vec![
+                ast_let("x", ast::Expression::Integer(1)),
+                ast_narrow(
+                    &["a"],
+                    vec![
+                        ast_let("x", ast::Expression::Integer(2)),
+                        ast_print_variable("x"),
+                    ]
+                ),
+                ast_print_variable("x"),
+            ]),
+            [
+                resolved_let_integer(0, 1),
+                resolved_narrow(
+                    &[0],
+                    vec![resolved_let_integer(1, 2), resolved_print_variable(1)]
+                ),
+                resolved_print_variable(0),
+            ]
+        );
+    }
+
+    #[test]
+    fn variable_names_contain_the_variables_of_blocks() {
+        let work = resolve_work(vec![
+            ast_let("x", ast::Expression::Integer(1)),
+            ast_narrow(
+                &["a", "b"],
+                vec![
+                    ast_let("y", ast::Expression::Integer(2)),
+                    ast_narrow(&["a"], vec![ast_let("x", ast::Expression::Integer(3))]),
+                ],
+            ),
+        ])
+        .expect("the program should be valid");
+        assert_eq!(work.variable_names(), ["x", "y", "x"]);
+    }
+
+    #[test]
+    fn nested_blocks_are_resolved() {
+        assert_eq!(
+            resolved_work_body(vec![ast_narrow(
+                &["a", "b"],
+                vec![
+                    ast_let("x", ast::Expression::Integer(1)),
+                    ast_narrow(&["b"], vec![ast_print_variable("x")]),
+                ],
+            )]),
+            [resolved_narrow(
+                &[0, 1],
+                vec![
+                    resolved_let_integer(0, 1),
+                    resolved_narrow(&[1], vec![resolved_print_variable(0)]),
+                ],
+            )]
+        );
     }
 
     #[test]

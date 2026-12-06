@@ -292,3 +292,69 @@ fn thread_created_outside_the_host() {
         "function `spawner` does not run on the host, so it cannot create a thread",
     );
 }
+
+#[test]
+fn narrowing_block() {
+    assert_success(&run_program("narrowing_block.ql"), "1\n4\n3\n1\n3\n");
+}
+
+#[test]
+fn narrowing_block_on_host() {
+    assert_success(&run_program("narrowing_block_on_host.ql"), "2\n1\n");
+}
+
+#[test]
+fn variable_used_after_its_block() {
+    assert_error(
+        &run_program("variable_used_after_its_block.ql"),
+        "unknown variable `x`",
+    );
+}
+
+#[test]
+fn block_on_an_unknown_place() {
+    assert_error(
+        &run_program("block_on_an_unknown_place.ql"),
+        "unknown place `@a`",
+    );
+}
+
+#[test]
+fn block_on_a_generic_param() {
+    assert_error(
+        &run_program("block_on_a_generic_param.ql"),
+        "function `work` does not run on place `@c`",
+    );
+}
+
+#[test]
+fn block_with_a_place_twice() {
+    assert_error(
+        &run_program("block_with_a_place_twice.ql"),
+        "place `@a` is listed more than once in a block",
+    );
+}
+
+#[test]
+fn block_outside_its_context() {
+    assert_error(
+        &run_program("block_outside_its_context.ql"),
+        "in function `work`, a block is on place `@b`, which is not a place of the code around it",
+    );
+}
+
+#[test]
+fn sim_device_in_a_block_not_deleted() {
+    assert_error(
+        &run_program("sim_device_in_a_block_not_deleted.ql"),
+        "the value of variable `d` is never used",
+    );
+}
+
+#[test]
+fn sim_device_in_a_block_on_several_places() {
+    assert_error(
+        &run_program("sim_device_in_a_block_on_several_places.ql"),
+        "function `work` runs on several places, so it cannot use a value of type `SimDevice`, which cannot be copied",
+    );
+}

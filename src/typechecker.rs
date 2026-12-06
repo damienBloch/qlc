@@ -4,6 +4,7 @@
 //! The type of a variable is the type of the value of its `let`.
 //! `print` only accepts an `Int`, `delete` only accepts a `SimDevice`
 //! and `join` only accepts a `ThreadHandle`.
+//! The statements of a block are checked like the other statements, and the block is kept.
 
 use std::fmt;
 
@@ -87,6 +88,13 @@ fn check_statement(
                 .get_mut(variable.0)
                 .expect(VARIABLE_ID_IN_RANGE) = Some(value_type);
             Ok(typed_ast::Statement::Let { variable, value })
+        }
+        resolved_ast::Statement::Narrow { places, body } => {
+            let body = body
+                .into_iter()
+                .map(|statement| check_statement(statement, variable_types))
+                .collect::<Result<_, _>>()?;
+            Ok(typed_ast::Statement::Narrow { places, body })
         }
     }
 }
@@ -248,6 +256,56 @@ mod tests {
                 place: LocatedPlaceId(0),
             },
         }
+    }
+
+    /// A resolved block on the first place of its function, with the body `body`.
+    fn narrow_on_first_place(body: Vec<resolved_ast::Statement>) -> resolved_ast::Statement {
+        resolved_ast::Statement::Narrow {
+            places: vec![LocatedPlaceId(0)],
+            body,
+        }
+    }
+
+    #[test]
+    fn type_error_in_a_block_is_reported() {
+        assert_eq!(
+            check_main_error(
+                vec![
+                    let_sim_device(0),
+                    narrow_on_first_place(vec![print_variable(0)])
+                ],
+                1
+            ),
+            TypeError::Mismatch {
+                expected: Type::Int,
+                found: Type::SimDevice,
+            }
+        );
+    }
+
+    #[test]
+    fn variable_defined_in_a_block_has_the_type_of_its_value() {
+        let program = check_main(
+            vec![
+                let_integer(0, 1),
+                narrow_on_first_place(vec![let_sim_device(1), delete_variable(1)]),
+            ],
+            2,
+        );
+        assert_eq!(main_variable_types(&program), [Type::Int, Type::SimDevice]);
+        assert_eq!(
+            program.function(program.main()).body()[1],
+            typed_ast::Statement::Narrow {
+                places: vec![LocatedPlaceId(0)],
+                body: vec![
+                    typed_ast::Statement::Let {
+                        variable: VariableId(1),
+                        value: typed_ast::Expression::NewSimDevice,
+                    },
+                    typed_ast::Statement::Delete(typed_ast::Expression::Variable(VariableId(1))),
+                ],
+            }
+        );
     }
 
     #[test]

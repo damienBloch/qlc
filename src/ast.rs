@@ -53,6 +53,17 @@ pub enum Statement {
     Join(Expression),
     /// Defines a variable named `name` and sets it to the value of `value`.
     Let { name: String, value: Expression },
+    /// Runs `body` on the places named `places` only.
+    /// The places are given by their names, without the `@`.
+    ///
+    /// - `fn f@(a, b)() { @a { print(1); } }` gives the statement
+    ///   `Narrow { places: ["a"], body: [Print(Integer(1))] }`.
+    /// - `fn f@(a, b)() { @(a, b) { } }` gives the statement `Narrow { places: ["a", "b"], body: [] }`.
+    /// - `fn f@(a, b)() { @(a) { } }` gives the statement `Narrow { places: ["a"], body: [] }`.
+    Narrow {
+        places: Vec<String>,
+        body: Vec<Statement>,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]

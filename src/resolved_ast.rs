@@ -4,13 +4,21 @@
 //! function names are unique, the `main` function exists,
 //! and each variable is defined before it is used.
 //! Variables are referred to by a [`VariableId`] instead of their name.
-//! A place in a [`Expression::NewThread`] is referred to by a [`LocatedPlaceId`] instead of its name.
+//! A place in a [`Expression::NewThread`] or in a [`Statement::Narrow`] is referred to
+//! by a [`LocatedPlaceId`] instead of its name.
 //!
-//! The body of each function follows these rules about variables:
+//! The body of each function, including the bodies of its blocks, follows these rules about variables:
 //!
 //! 1. each [`VariableId`] is smaller than the number of variables of the function;
 //! 2. each variable is set by exactly one `let`;
-//! 3. each variable is set before it is read.
+//! 3. each variable is set before it is read;
+//! 4. a variable set in a [`Statement::Narrow`] is not read after the end of this block.
+//!
+//! The places of each [`Statement::Narrow`] follow these rules:
+//!
+//! 1. there is at least one place;
+//! 2. no place is listed twice;
+//! 3. each place is a place the function is located on.
 
 use std::collections::HashSet;
 
@@ -51,21 +59,22 @@ impl Program {
     }
 }
 
-/// A function whose body follows the rules about variables of the module documentation.
+/// A function whose body follows the rules of the module documentation.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Function {
     header: Header,
     body: Vec<Statement>,
     /// The name of each variable, indexed by its [`VariableId`].
+    /// It has one entry for each `let` of the function, including the `let`s in blocks.
     /// Several variables can have the same name.
     variable_names: Vec<String>,
 }
 
 impl Function {
     /// Creates a function whose variables have the names `variable_names`.
-    /// Panics if `body` does not follow the rules about variables of the module documentation.
+    /// Panics if `body` does not follow the rules of the module documentation.
     pub fn new(header: Header, body: Vec<Statement>, variable_names: Vec<String>) -> Self {
-        check_variables(&body, variable_names.len());
+        check_body(&header, &body, variable_names.len());
         Function {
             header,
             body,
@@ -178,6 +187,11 @@ pub enum Statement {
         variable: VariableId,
         value: Expression,
     },
+    /// Runs `body` on `places` only. `places` are places the function is located on.
+    Narrow {
+        places: Vec<LocatedPlaceId>,
+        body: Vec<Statement>,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -238,41 +252,87 @@ pub struct VariableId(pub usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LocatedPlaceId(pub usize);
 
-/// Panics if `body` does not follow the rules about variables of the module documentation.
-/// `variable_count` is the number of variables of the function.
-fn check_variables(body: &[Statement], variable_count: usize) {
-    let mut is_set = vec![false; variable_count];
-    for statement in body {
-        match statement {
-            Statement::Print(value) | Statement::Delete(value) | Statement::Join(value) => {
-                check_variables_read(value, &is_set)
-            }
-            Statement::Let { variable, value } => {
-                check_variables_read(value, &is_set);
-                let variable_is_set = is_set.get_mut(variable.0).expect(VARIABLE_ID_IN_RANGE);
-                assert!(
-                    !*variable_is_set,
-                    "each variable should be set by only one `let`"
-                );
-                *variable_is_set = true;
-            }
-        }
-    }
+/// Panics if `body` does not follow the rules of the module documentation.
+/// `header` is the header of the function and `variable_count` is its number of variables.
+fn check_body(header: &Header, body: &[Statement], variable_count: usize) {
+    let mut variables = VariableStates {
+        is_set: vec![false; variable_count],
+        is_visible: vec![false; variable_count],
+    };
+    check_statements(header, body, &mut variables);
     assert!(
-        is_set.iter().all(|&is_set| is_set),
+        variables.is_set.iter().all(|&is_set| is_set),
         "each variable should be set by a `let`"
     );
 }
 
-/// Panics if `expression` reads a variable that is not set.
-/// `is_set` tells, for each variable, whether it is set.
-fn check_variables_read(expression: &Expression, is_set: &[bool]) {
+/// The state of each variable of a function at one point of its body, indexed by its id.
+struct VariableStates {
+    /// Whether the variable is set by a `let` before this point.
+    is_set: Vec<bool>,
+    /// Whether the variable is set by a `let` before this point, and not in a block that has ended.
+    is_visible: Vec<bool>,
+}
+
+/// Panics if `statements` do not follow the rules of the module documentation.
+/// `header` is the header of the function.
+/// `variables` is the state of the variables before `statements`. It is updated to the state after them.
+fn check_statements(header: &Header, statements: &[Statement], variables: &mut VariableStates) {
+    for statement in statements {
+        match statement {
+            Statement::Print(value) | Statement::Delete(value) | Statement::Join(value) => {
+                check_variables_read(value, variables)
+            }
+            Statement::Let { variable, value } => {
+                check_variables_read(value, variables);
+                let is_set = variables
+                    .is_set
+                    .get_mut(variable.0)
+                    .expect(VARIABLE_ID_IN_RANGE);
+                assert!(!*is_set, "each variable should be set by only one `let`");
+                *is_set = true;
+                variables.is_visible[variable.0] = true;
+            }
+            Statement::Narrow { places, body } => {
+                check_block_places(header, places);
+                let visible_before_block = variables.is_visible.clone();
+                check_statements(header, body, variables);
+                variables.is_visible = visible_before_block;
+            }
+        }
+    }
+}
+
+/// Panics if `places`, the places of a block, do not follow the rules of the module documentation.
+/// `header` is the header of the function.
+fn check_block_places(header: &Header, places: &[LocatedPlaceId]) {
+    assert!(!places.is_empty(), "a block should have at least one place");
+    let mut seen = HashSet::new();
+    for &place in places {
+        // Panics if the function is not located on `place`.
+        header.located_place(place);
+        assert!(seen.insert(place), "a block should not list a place twice");
+    }
+}
+
+/// Panics if `expression` reads a variable that is not set or not visible.
+/// `variables` is the state of the variables before `expression`.
+fn check_variables_read(expression: &Expression, variables: &VariableStates) {
     match expression {
         Expression::Integer(_) | Expression::NewSimDevice | Expression::NewThread { .. } => {}
-        Expression::Variable(variable) => assert!(
-            *is_set.get(variable.0).expect(VARIABLE_ID_IN_RANGE),
-            "a variable should be set before it is read"
-        ),
+        Expression::Variable(variable) => {
+            assert!(
+                *variables
+                    .is_set
+                    .get(variable.0)
+                    .expect(VARIABLE_ID_IN_RANGE),
+                "a variable should be set before it is read"
+            );
+            assert!(
+                variables.is_visible[variable.0],
+                "a variable set in a block should not be read after the end of this block"
+            );
+        }
     }
 }
 
@@ -418,6 +478,90 @@ mod tests {
             ],
             1,
         );
+    }
+
+    /// A function `f` located on the places `a` and `b`, with the body `body` and `variable_count` variables.
+    fn function_on_a_and_b(body: Vec<Statement>, variable_count: usize) -> Function {
+        let variable_names = (0..variable_count).map(|i| format!("v{i}")).collect();
+        Function::new(header(&[], &["a", "b"]), body, variable_names)
+    }
+
+    /// A block on the places `places`, given by their ids, with the body `body`.
+    fn narrow(places: &[usize], body: Vec<Statement>) -> Statement {
+        Statement::Narrow {
+            places: places.iter().map(|&place| LocatedPlaceId(place)).collect(),
+            body,
+        }
+    }
+
+    #[test]
+    fn function_with_blocks_that_follow_the_rules_is_created() {
+        let body = vec![
+            let_integer(0, 1),
+            narrow(
+                &[1, 0],
+                vec![let_variable(1, 0), narrow(&[0], vec![print_variable(1)])],
+            ),
+            print_variable(0),
+        ];
+        assert_eq!(function_on_a_and_b(body, 2).body().len(), 3);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "a variable set in a block should not be read after the end of this block"
+    )]
+    fn variable_read_after_the_end_of_its_block_panics() {
+        function_on_a_and_b(
+            vec![narrow(&[0], vec![let_integer(0, 1)]), print_variable(0)],
+            1,
+        );
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "a variable set in a block should not be read after the end of this block"
+    )]
+    fn variable_read_after_the_end_of_its_nested_block_panics() {
+        function_on_a_and_b(
+            vec![narrow(
+                &[0, 1],
+                vec![narrow(&[0], vec![let_integer(0, 1)]), print_variable(0)],
+            )],
+            1,
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "each variable should be set by only one `let`")]
+    fn variable_set_again_in_a_nested_block_panics() {
+        function_on_a_and_b(
+            vec![
+                let_integer(0, 1),
+                narrow(&[0, 1], vec![narrow(&[0], vec![let_integer(0, 2)])]),
+            ],
+            1,
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "a block should have at least one place")]
+    fn block_without_places_panics() {
+        function_on_a_and_b(vec![narrow(&[], vec![])], 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "a block should not list a place twice")]
+    fn block_with_a_place_twice_panics() {
+        function_on_a_and_b(vec![narrow(&[0, 0], vec![])], 0);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "a located place id should refer to a place the function is located on"
+    )]
+    fn block_on_a_place_outside_the_header_panics() {
+        function_on_a_and_b(vec![narrow(&[2], vec![])], 0);
     }
 
     #[test]

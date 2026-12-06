@@ -1,25 +1,34 @@
 //! The place checker is the sixth stage. It checks where the values of the typed AST are known.
 //!
-//! Today every value of a function is known by every place the function runs on.
+//! The context of a statement is the list of places that run it.
+//! The context of the body of a function is the places the function is located on.
+//! Inside a block, the context is the places of the block.
+//! Each place of a block must be in the context around the block.
+//!
+//! A value is known by every place of the context where it is created.
 //! A value of kind `Resource` cannot be copied, so it cannot be known by several places.
-//! So a function that runs on several places cannot use a value of kind `Resource`.
+//! So a value of kind `Resource` can only be used in a context of one place.
 //!
 //! A thread runs the part of a function on one place.
 //! Only a function located on one place, of place type `Host`, can create a thread.
 //! `thread(f@a)` gives a thread to the place `a`, so `a` must accept a `Thread`:
 //! its place type is `Thread`, or it has no place type.
+//! These two rules depend on the header of the function, not on the context.
 
 use std::fmt;
 
-use crate::typed_ast::{Expression, Function, PlaceType, Program, Statement};
+use crate::typed_ast::{Expression, Function, LocatedPlaceId, PlaceType, Program, Statement};
 use crate::types::{Kind, Type};
 
 /// An error in where the values of a program are known.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PlaceError {
-    /// The function named `function` runs on several places and uses a value of type `value_type`,
-    /// whose kind is `Resource`.
+    /// The function named `function` uses a value of type `value_type`, whose kind is `Resource`,
+    /// in a context of several places.
     ResourceOnSeveralPlaces { function: String, value_type: Type },
+    /// In the function named `function`, a block is on the place named `place`,
+    /// which is not in the context around the block.
+    PlaceOutsideContext { function: String, place: String },
     /// The function named `function` creates a thread,
     /// but it is not located on exactly one place of type `Host`.
     ThreadOutsideHost { function: String },
@@ -47,6 +56,11 @@ impl fmt::Display for PlaceError {
                 f,
                 "a thread cannot run the part of function `{function}` on the host"
             ),
+            PlaceError::PlaceOutsideContext { function, place } => write!(
+                f,
+                "in function `{function}`, a block is on place `@{place}`, \
+                 which is not a place of the code around it"
+            ),
         }
     }
 }
@@ -60,17 +74,52 @@ pub fn check(program: &Program) -> Result<(), PlaceError> {
 }
 
 fn check_function(function: &Function, program: &Program) -> Result<(), PlaceError> {
-    for statement in function.body() {
-        let value = match statement {
+    let located_on = (0..function.header().located_on().len())
+        .map(LocatedPlaceId)
+        .collect::<Vec<_>>();
+    check_statements(function.body(), &located_on, function, program)
+}
+
+/// Checks `statements`, which are in the body of `function`.
+/// `context` is the list of places that run `statements`.
+fn check_statements(
+    statements: &[Statement],
+    context: &[LocatedPlaceId],
+    function: &Function,
+    program: &Program,
+) -> Result<(), PlaceError> {
+    for statement in statements {
+        match statement {
             Statement::Print(value)
             | Statement::Delete(value)
             | Statement::Join(value)
-            | Statement::Let { variable: _, value } => value,
-        };
-        check_thread(value, function, program)?;
-        check_resource(value, function)?;
+            | Statement::Let { variable: _, value } => {
+                check_thread(value, function, program)?;
+                check_resource(value, context, function)?;
+            }
+            Statement::Narrow { places, body } => {
+                check_block_places(places, context, function)?;
+                check_statements(body, places, function, program)?;
+            }
+        }
     }
     Ok(())
+}
+
+/// Checks that each of `places`, the places of a block in the body of `function`,
+/// is in `context`, the context around the block.
+fn check_block_places(
+    places: &[LocatedPlaceId],
+    context: &[LocatedPlaceId],
+    function: &Function,
+) -> Result<(), PlaceError> {
+    match places.iter().find(|place| !context.contains(place)) {
+        Some(&outside) => Err(PlaceError::PlaceOutsideContext {
+            function: function.header().name().to_string(),
+            place: function.header().located_place(outside).name.clone(),
+        }),
+        None => Ok(()),
+    }
 }
 
 /// Checks a thread created by `expression`, which is in the body of `function`.
@@ -105,9 +154,13 @@ fn check_thread(
 }
 
 /// Checks that `expression`, which is in the body of `function`,
-/// is not a resource known by several places.
-fn check_resource(expression: &Expression, function: &Function) -> Result<(), PlaceError> {
-    if function.header().located_on().len() == 1 {
+/// is not a resource used in `context`, a context of several places.
+fn check_resource(
+    expression: &Expression,
+    context: &[LocatedPlaceId],
+    function: &Function,
+) -> Result<(), PlaceError> {
+    if context.len() == 1 {
         return Ok(());
     }
     let value_type = expression_type(expression, function);
@@ -298,6 +351,69 @@ mod tests {
             Err(PlaceError::ThreadOnHost {
                 function: "f".to_string()
             })
+        );
+    }
+
+    /// A block on the places `places`, given by their ids, with the body `body`.
+    fn narrow(places: &[usize], body: Vec<Statement>) -> Statement {
+        Statement::Narrow {
+            places: places.iter().map(|&place| LocatedPlaceId(place)).collect(),
+            body,
+        }
+    }
+
+    /// A statement that prints the integer `value`.
+    fn print(value: i64) -> Statement {
+        Statement::Print(Expression::Integer(value))
+    }
+
+    /// Statements that create a `SimDevice` in the variable 0 and delete it.
+    fn create_and_delete_sim_device() -> Vec<Statement> {
+        vec![
+            let_statement(0, Expression::NewSimDevice),
+            delete_variable(0),
+        ]
+    }
+
+    #[test]
+    fn block_on_a_place_of_the_context_is_accepted() {
+        let body = vec![narrow(&[1], vec![print(1)])];
+        assert_eq!(check_f(vec![a(), b()], body, &[]), Ok(()));
+    }
+
+    #[test]
+    fn block_on_all_the_places_of_the_context_is_accepted() {
+        let body = vec![narrow(&[1, 0], vec![print(1)])];
+        assert_eq!(check_f(vec![a(), b()], body, &[]), Ok(()));
+    }
+
+    #[test]
+    fn nested_block_on_a_place_outside_its_context_is_an_error() {
+        let body = vec![narrow(&[0], vec![narrow(&[1], vec![print(1)])])];
+        assert_eq!(
+            check_f(vec![a(), b()], body, &[]),
+            Err(PlaceError::PlaceOutsideContext {
+                function: "f".to_string(),
+                place: "b".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn sim_device_in_a_block_on_one_place_is_accepted() {
+        let body = vec![narrow(&[0], create_and_delete_sim_device())];
+        assert_eq!(
+            check_f(vec![a(), b()], body, &[("d", Type::SimDevice)]),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn sim_device_in_a_block_on_two_places_is_an_error() {
+        let body = vec![narrow(&[0, 1], create_and_delete_sim_device())];
+        assert_eq!(
+            check_f(vec![a(), b()], body, &[("d", Type::SimDevice)]),
+            Err(sim_device_error())
         );
     }
 

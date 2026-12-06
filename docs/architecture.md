@@ -52,10 +52,16 @@ They are built-in names, not keywords, so the lexer and the parser see them as i
 A header with no `@(...)` gives one place named `host`, of place type `Host`.
 In `thread(f@a)`, the resolved AST refers to the place `a` of `f` by a `LocatedPlaceId`,
 its index in the places `f` is located on.
+In a narrowing block `@(a, b) { ... }`, the places are looked up in the same way,
+in the header of the enclosing function.
+A block cannot list a place twice.
 The resolved AST stores which function is `main`.
 It refers to each variable by a `VariableId`, its index in its function, instead of its name.
 Each function stores the name of each of its variables, indexed by its `VariableId`.
+This includes the variables defined in blocks.
 Several variables can have the same name. The names are used in error messages.
+A variable defined in a block is visible only until the end of this block.
+At the end of a block, the resolver restores the names that were visible before the block.
 
 The type checker gives a type to each variable: the type of the value of its `let`.
 The typed AST keeps the `Header` of each function.
@@ -82,30 +88,37 @@ Otherwise the linearity checker reports a `LinearityError::UseAfterMove`.
 The value of each such variable must be moved before the end of its function.
 Otherwise the linearity checker reports a `LinearityError::ValueNotUsed`.
 So each resource is used exactly once.
+The statements of a block are checked as if they were written in place of the block.
 A `ThreadHandle` is a resource, so each thread is joined exactly once with no rule of its own.
 It is a separate stage from the type checker, so that its algorithm can change
 without changing the type checker. For example, branches will need a flow analysis.
 
 The place checker checks where values are known. It only reads the typed AST.
-Today every value of a function is known by every place the function runs on.
-A function that runs on several places cannot use a value of kind `Resource`,
+It tracks the context: the list of places that run a statement.
+The context of the body of a function is the places the function is located on.
+Inside a block, the context is the places of the block.
+Each place of a block must be in the context around the block.
+Otherwise the place checker reports a `PlaceError::PlaceOutsideContext`.
+A value is known by every place of the context where it is created.
+A value of kind `Resource` can only be used in a context of one place,
 because such a value cannot be copied to each place.
 Otherwise the place checker reports a `PlaceError::ResourceOnSeveralPlaces`.
 It also checks the two rules of threads: only a function located on one place of type `Host`
 can create a thread (`PlaceError::ThreadOutsideHost`), and the part a thread runs must be on a place
 of place type `Thread` or with no place type (`PlaceError::ThreadOnHost`).
+These two rules depend on the header of the function, not on the context.
 The second rule keeps threads out of the parts that threads run.
-When values can be known by fewer places, the projection will need to know which places know each value.
-The place checker will then return a new representation instead of `()`.
+The place checker returns `()`.
 
 The projection splits each function into **parts**, one for each place the function runs on.
 A part is the code of a function that one place runs. A place is a participant that runs code.
-Today every value of a function is known by every place the function runs on,
-so each part has the whole body of the function.
+The part on a place has the statements of the function in order.
+A block is replaced by its statements if the place is one of the places of the block,
+and removed otherwise. So the parts IR has no blocks.
 The parts IR refers to functions, variables and places by the same `FunctionId`, `VariableId`
 and `LocatedPlaceId` as the typed AST.
 The parts of a function are indexed by their `LocatedPlaceId`.
-Each part stores its number of variables.
+Each part stores its number of variables: the number of variables of the whole function.
 
 The interpreter runs the only part of `main`.
 It uses the number of variables of a part to store their values in a `Vec`.

@@ -3,6 +3,7 @@
 //! Reading a variable whose type is of kind `Resource` moves its value.
 //! A variable cannot be read after its value is moved.
 //! The value of each such variable must be moved before the end of its function.
+//! The statements of a block are checked as if they were written in place of the block.
 
 use std::fmt;
 
@@ -42,16 +43,7 @@ pub fn check(program: &Program) -> Result<(), LinearityError> {
 fn check_function(function: &Function) -> Result<(), LinearityError> {
     // Whether the value of each variable is moved, indexed by its id.
     let mut is_moved = vec![false; function.variable_count()];
-    for statement in function.body() {
-        match statement {
-            Statement::Print(value)
-            | Statement::Delete(value)
-            | Statement::Join(value)
-            | Statement::Let { variable: _, value } => {
-                check_expression(value, function, &mut is_moved)?
-            }
-        }
-    }
+    check_statements(function.body(), function, &mut is_moved)?;
     let not_used = function
         .variables()
         .iter()
@@ -63,6 +55,26 @@ fn check_function(function: &Function) -> Result<(), LinearityError> {
         }),
         None => Ok(()),
     }
+}
+
+/// Checks `statements`, which are in the body of `function`.
+/// The statements of a block are checked as if they were written in place of the block.
+/// `is_moved` tells, for each variable, whether its value is moved before `statements`.
+fn check_statements(
+    statements: &[Statement],
+    function: &Function,
+    is_moved: &mut [bool],
+) -> Result<(), LinearityError> {
+    for statement in statements {
+        match statement {
+            Statement::Print(value)
+            | Statement::Delete(value)
+            | Statement::Join(value)
+            | Statement::Let { variable: _, value } => check_expression(value, function, is_moved)?,
+            Statement::Narrow { places: _, body } => check_statements(body, function, is_moved)?,
+        }
+    }
+    Ok(())
 }
 
 /// Checks `expression`, which is in the body of `function`.
@@ -99,7 +111,7 @@ const VARIABLE_ID_IN_RANGE: &str = "`typed_ast::Function::new` checks variable i
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::typed_ast::{FunctionId, Header, Variable, VariableId};
+    use crate::typed_ast::{FunctionId, Header, LocatedPlaceId, Variable, VariableId};
     use crate::types::Type;
 
     /// Checks a program whose only function is `main`, with the body `body`
@@ -160,6 +172,62 @@ mod tests {
         LinearityError::ValueNotUsed {
             variable: variable.to_string(),
         }
+    }
+
+    /// A block on the only place of `main`, with the body `body`.
+    fn narrow_on_host(body: Vec<Statement>) -> Statement {
+        Statement::Narrow {
+            places: vec![LocatedPlaceId(0)],
+            body,
+        }
+    }
+
+    #[test]
+    fn sim_device_defined_outside_a_block_can_be_deleted_inside() {
+        assert_eq!(
+            check_main(
+                vec![let_sim_device(0), narrow_on_host(vec![delete_variable(0)])],
+                &[("d", Type::SimDevice)]
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn sim_device_defined_and_deleted_in_a_block_is_accepted() {
+        assert_eq!(
+            check_main(
+                vec![narrow_on_host(vec![let_sim_device(0), delete_variable(0)])],
+                &[("d", Type::SimDevice)]
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn sim_device_defined_in_a_block_and_not_deleted_is_an_error() {
+        assert_eq!(
+            check_main(
+                vec![narrow_on_host(vec![let_sim_device(0)])],
+                &[("d", Type::SimDevice)]
+            ),
+            Err(value_not_used("d"))
+        );
+    }
+
+    #[test]
+    fn sim_device_deleted_in_a_block_cannot_be_deleted_after_it() {
+        assert_eq!(
+            check_main(
+                vec![
+                    let_sim_device(0),
+                    narrow_on_host(vec![delete_variable(0)]),
+                    delete_variable(0),
+                ],
+                &[("d", Type::SimDevice)]
+            ),
+            Err(use_after_move("d"))
+        );
     }
 
     #[test]
