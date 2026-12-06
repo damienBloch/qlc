@@ -47,7 +47,7 @@ generic_param = place [ ":" device ] | ident [ ":" bounds ]
 generic_arg   = place | type
 
 fn_decl       = "fn" ident [ generic_params ] [ located_decl ]
-                "(" [ params ] ")" [ "->" type ] block
+                "(" [ params ] ")" [ "->" type ] ( block | ";" )
 struct_decl   = "struct" ident [ generic_params ] [ located_decl ]
                 "{" [ fields ] "}"
 call          = expr [ generic_args ] [ located ] "(" [ args ] ")"
@@ -65,6 +65,7 @@ projection    = expr ".@" ident
   one a name is.
 - A place is listed at most once in `@{...}`, in `@(...)` and in a generic
   argument list (section 6.1).
+- A `fn_decl` that ends with `;` has no body in the language (section 7).
 
 ## 3. Values
 
@@ -76,7 +77,8 @@ projection    = expr ".@" ident
 
 - A leaf type (`Int`, `Bool`, `Time`) is local or shared. `Int@(a, b)` is not a type.
 - A shared value coerces to any non-empty subset of its places. Nothing coerces
-  to a larger set; only a crossing (section 7) enlarges it.
+  to a larger set; only a function with a back-end body (section 7) can
+  return a value that more places know.
 - A type takes at most one `@`. `Shot@(a, b)@c` is an error.
 
 ## 4. Structs
@@ -192,7 +194,7 @@ bright(n)             // the place is inferred from n
 
 ```
 struct Pair[T]@(p, q) { ... }
-fn ping@(p: Pulser, q: Pulser)(l: Link@(p, q), n: Int)
+fn ping@(p: Pulser, q: Pulser)(n: Int)
 fn echo[T: Arith]@(p: T, q: T)(n: Int)
 fn parts[@a: Pulser, @c: Counter](f: fn@(a, c)(Int))
 struct Route[@far]@(a: Pulser, b: Pulser) { ... }
@@ -220,7 +222,7 @@ has two lists:
   `[T: Arith]@(p: T, q: T)`.
 - A parameter of `[...]` cannot refer to a place of `@(...)`.
 - A constraint between the two is written on the place of `@(...)`. For
-  example, "the device of `p` supports `T`" is `[T]@(p: Supports[T])`.
+  example, "the device of `p` supports `T`" is `[T]@(p: Support[T])`.
 
 **Arguments.** A use passes each place in the list that declared it:
 `Route[@c]@(x, y)`. Inside each list, arguments are
@@ -355,17 +357,28 @@ declared for it.
 
 A use checks these requirements with the other bounds (section 8, rule 9).
 
-## 7. Links and crossings
+## 7. Functions with a back-end body
 
-- A link is a value of type `Link@(s, t)`. It is located on both of its ends.
-  A function receives it as an ordinary parameter: `l: Link@(det, seq)`
-  **(open)**.
-- A crossing is a call of the link: `l(x)`. It is the only way knowledge moves
-  between places.
-- `l(x)` requires `det` to know `x`, and returns `x` known additionally on `seq`.
-- A crossing takes the link's latency, a constant of the link type, so time
-  stays known to both ends.
-- Crossings are never inserted implicitly.
+A function can be declared with no body. Its signature is written in the
+language and is trusted. A back end provides its code for each device type.
+
+```
+fn send[T]@(s: Send[T], t: Receive[T])(x: T@s) -> T@{s, t};
+```
+
+- This is the same mechanism as a device operation, for a function that can
+  run on several places.
+- It is the only way knowledge moves between places. A function written in the
+  language cannot return a value that more places know than its arguments
+  allow (section 8).
+- The language defines no link and no crossing. A crossing such as `send`, and
+  `sync` for time, are library functions of this kind. Their bounds say which
+  devices can take part: a device with no `Receive[T]` cannot get a value
+  during execution.
+- Such a function is called like any other function. It is never inserted
+  implicitly.
+- Such a function declares its duration **(open)**, so that the time rules of
+  section 8 apply to a call.
 
 ## 8. Place rules
 
@@ -376,7 +389,7 @@ A use checks these requirements with the other bounds (section 8, rule 9).
 | 1 | Literal, constant | `K = C` |
 | 2 | Device op `@d.op(args)` | `d ∈ C`; `d ∈ K(arg)` for each argument; result `K = {d}` |
 | 3 | Built-in operator | `K` = intersection of the operands' `K`; empty is an error. Each place computes its own copy. |
-| 4 | Crossing `l(x)`, `l: Link@(s, t)` | requires `s ∈ K(x)`; result `K(x) ∪ {t}` |
+| 4 | Call of a function with a back-end body | as rule 9; the result has the `K` that the signature declares, which can be larger than the `K` of the arguments |
 | 5 | `let x = e` | `K(x) = K(e)`; an annotation may shrink it |
 | 6 | Assignment `x = e` | requires `K(e) ⊇ K(x)` |
 | 7 | `if c`, `while c`, `match c` | every place that acts in the body must be in `K(c)` and satisfy `Branch` |
@@ -384,8 +397,8 @@ A use checks these requirements with the other bounds (section 8, rule 9).
 | 9 | Call `g@(...)(args)` | the places `g` runs on must be a subset of `C`; the place arguments of `g`, in both lists, must be pairwise different and each must have the device type of its parameter (section 6.1); each argument must be known wherever its parameter requires; bounds of `g` must hold |
 | 10 | Narrowing `@x { }` | `x ⊆ C`; inside, the context is `x`; other places rest for the block's duration |
 
-A place *acts* in a region if the region contains a device operation on it, a
-crossing that starts or ends on it, or a call to a function that runs on it.
+A place *acts* in a region if the region contains a device operation on it or
+a call to a function that runs on it.
 
 **Time.** The current time `now` is a value with its own `K`.
 
@@ -393,7 +406,8 @@ crossing that starts or ends on it, or a call to a function that runs on it.
 - After a branch or loop on `c`, `K(now)` becomes `K(now) ∩ K(c)`, unless all
   arms have the same static duration.
 - A place may act only if it is in `K(now)`.
-- `sync` is the crossing for time: it restores a shared `now`.
+- A function with a back-end body can restore a shared `now`. A library
+  provides it, for example `sync`.
 
 **Calls across contexts.**
 
@@ -428,8 +442,9 @@ ping@(a, b).@a         // after the places are given
   - Parameters known only elsewhere disappear.
   - The result is restricted to `det` (section 4).
   - Waits are kept, so parts stay aligned in time.
-- A part contains one end of each crossing. It cannot be called from device
-  code; parts are values for the host.
+- A part contains its own side of each call to a function that runs on
+  several places. It cannot be called from device code; parts are values for
+  the host.
 
 ## 10. Host side
 
@@ -448,7 +463,7 @@ For such a library, the language provides so far:
 
 ```
 fn parts[@a: Pulser, @c: Counter](
-  f: fn@(a, c)(Link@(c, a), Int) -> Shot@(a, c),
+  f: fn@(a, c)(Int) -> Shot@(a, c),
 ) {
   let pa = f.@a;
   let pc = f.@c;
@@ -466,7 +481,7 @@ Not checked by the language:
 - which hardware plays a role;
 - whether two places are played by the same hardware;
 - whether every part is sent to the hardware exactly once;
-- whether the hardware has the links that the code uses.
+- whether the hardware is connected as the library functions assume.
 
 Library code can check these at run time. What the language still lacks for
 such a library is listed in section 13, item 6.
@@ -498,8 +513,7 @@ fn atom@(det: Counter)(t: Time) -> Bool {
   @det.count(t) > 12
 }
 
-fn shot@(seq: Pulser, det: Counter)(
-  l: Link@(det, seq),
+fn shot@(seq: Pulser + Receive[Bool], det: Counter + Send[Bool])(
   max: Int,
 ) -> Shot@(seq, det) {
   let mut tries = 0;             // Int@{seq, det}
@@ -508,7 +522,7 @@ fn shot@(seq: Pulser, det: Counter)(
   while !have && tries < max {   // condition known by both
     @seq.pulse(mot, 5ms);        // det rests
     let ok = atom@det(20us);     // Bool@det, seq rests
-    have = l(ok);                // Bool@{seq, det}
+    have = send@(det, seq)(ok);  // Bool@{seq, det}
     tries = tries + 1;
   }
 
@@ -517,6 +531,9 @@ fn shot@(seq: Pulser, det: Counter)(
   Shot { tries: tries, counts: c }
 }
 ```
+
+`send` is the library function of section 7. The body of `shot` uses it, so
+the header of `shot` states its bounds.
 
 Host code passes `shot` to library code (section 10). Here `parts` stands for
 any place-generic host function:
@@ -534,29 +551,27 @@ let n = @det.count(20us);
 if n > 12 { @seq.pulse(mot, 1ms); }
 // rule 7: seq acts in a branch on `n`, which only det knows
 
-let s = shot@(seq, det)(l, 5);
+let s = shot@(seq, det)(5);
 s.tries + s.counts
 // rule 3: no place knows both operands
 ```
 
 In the loop, the iteration count is only known at run time, yet `now` stays
-shared because the condition is shared and the crossing has a fixed latency.
+shared because the condition is shared and `send` has a fixed duration.
 
 ## 13. Open points
 
 1. **Device-operation receiver.** `@seq.pulse(...)` versus a bare name in
    receiver position.
-2. **Links.** A link as an ordinary parameter `l: Link@(s, t)`; where a link
-   value comes from; how a link parameter appears in the type of a part;
-   whether there is at most one link per ordered pair of places; latency as a
-   constant of the link type.
+2. **Functions with a back-end body.** How a back end provides the code for
+   each device type; how the duration is declared; how a part shows its side
+   of a call.
 3. **Projection spelling.** `f.@p` is a proposal. The same form is used
    for the projection of a struct type.
 4. **Roles at the outermost host call.** A host function with no place
    parameters can pass a place-generic function such as `shot` to a
    place-generic host function. The places of both are unified but never bound
-   to anything concrete. They are treated as fresh roles, pairwise distinct;
-   how host code gets a link between them needs a precise rule.
+   to anything concrete. They are treated as fresh roles, pairwise distinct.
 5. **Results on the host.** The type under which a located result such as `Shot`
    is gathered and returned to host code.
 6. **Support for library code.** A library that sends parts to hardware needs
@@ -585,7 +600,7 @@ shared because the condition is shared and the crossing has a fixed latency.
     that every device interface extends.
 13. **A device type with extra interfaces.** A place takes a device type or a
     list of interfaces, not both. A form such as
-    `@(p: Artiq + Supports[T])` would let a place with a named device type
+    `@(p: Artiq + Support[T])` would let a place with a named device type
     carry a constraint. It is needed when a constraint between a parameter of
     `[...]` and a place of `@(...)` must be written on the place
     (section 6.1).
@@ -610,7 +625,9 @@ shared because the condition is shared and the crossing has a fixed latency.
 - A trailing clause `fn atom() -> R on det`.
 - A prefix slot for the places of a function, as `@det fn atom()`. One slot,
   after the generic list, is enough.
-- `where` clauses, which only declared links. A link is a parameter.
+- `where` clauses, which only declared links.
+- Links and crossings as language constructs. A crossing is a library
+  function with a back-end body.
 - Modules generic in places, as `mod tweezer[@seq, @det] { ... }`. Each item
   declares its own place parameters.
 - Static `place` declarations.
