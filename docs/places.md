@@ -16,7 +16,8 @@ collected in section 13.
 |---|---|
 | Place | A static name for a participant, written `@name`. It is a role, not a physical device. Two different place names in the same scope denote different places. |
 | `host` | Built-in place. Top-level code with no place annotation belongs to it. |
-| Device type | User-defined interface (`Pulser`, `Counter`) listing the operations a device offers. Used only as a bound on a place; it is not a type of values. |
+| Device type | The type of a place, written after its colon: `@p: T`. It gives the operations that the place offers. Device types are provided by libraries and back ends, not by the language. |
+| Device interface | An interface that device types satisfy. It lists operations (`Pulser`) or capabilities (`Arith`). |
 | Context | Inside a body, the places named by the nearest enclosing `@`: the function header or a `@x { }` block. In a host function it is `{host}`. |
 | Part | The projection of a function onto one of its places. |
 
@@ -36,7 +37,8 @@ distributed   = place | "@(" ident { "," ident } ")"
 type          = path [ generic_args ] [ shared ]
               | "fn" [ distributed ] "(" [ types ] ")" [ "->" type ]
 
-generic_param = place [ ":" bounds ] | ident [ ":" bounds ]
+generic_param = place [ ":" device ] | ident [ ":" bounds ]
+device        = type | bounds
 generic_arg   = place | type
 
 fn_decl       = [ distributed ] "fn" ident [ generic_params ] [ distributed ]
@@ -51,7 +53,10 @@ link_bound    = ident ":" "Link" "[" place "," place "]"
 - `@{a, b}` is a set: the same thing at every listed place.
 - `@(a, b)` is an ordered tuple: one thing with a different part at each place.
 - With one place the two coincide: `@a`.
-- In a generic list, places come before type parameters.
+- In a generic list, places and types can be declared in any order
+  (section 6.1).
+- `device` is a type or a list of interfaces. Name resolution decides which
+  one a name is.
 - A place is listed at most once in `@{...}`, in `@(...)` and in a generic
   argument list (section 6.1).
 - A `fn_decl` uses at most one of its two `distributed` slots. The prefix slot
@@ -163,14 +168,46 @@ Defaults, all readable from the function's own header:
 ```
 struct Pair[@p, @q, T] { ... }
 fn ping[@p: Pulser, @q: Pulser]@(p, q)(n: Int) where l: Link[@p, @q]
+fn echo[T: Arith, @p: T, @q: T]@(p, q)(n: Int)
 ```
 
 A generic parameter is of one of two sorts: a place or a type. The sigil marks
-a place. Both sorts use the same list and the same way to pass arguments. Place
-arguments are inferred in the place pass (section 11).
+a place. Both sorts use the same list. Place arguments are inferred in the
+place pass (section 11).
 
-A bound on a place is a device type or capability interface. A bound is
-optional.
+**Order.** Places and types can be declared in any order. A parameter can be
+used in the declarations after it, as `T` in `@p: T`.
+
+**Arguments.** Arguments are matched per sort, in the declared order: place
+arguments to place parameters, and type arguments to type parameters
+**(open)**. So `echo[@a, @b]` leaves `T` to inference.
+
+**Device type.** The colon of a place parameter gives its device type.
+
+- `@p: T`, where `T` is a type: `p` has device type `T`. `T` is a named device
+  type or a type parameter. Two places can have the same device type.
+- `@p: I`, where `I` is an interface: `p` has some device type that satisfies
+  `I`. This is a shorthand: `[@p: Arith]` means `[T: Arith, @p: T]` with an
+  unnamed `T`. Two places with the same interface can have different device
+  types.
+- `@p` with no colon: `p` has any device type.
+- A place satisfies an interface if its device type does.
+- Whether a name such as `Pulser` is a device type or an interface is decided
+  by who provides it, not by the language. In `ping` above, `p` and `q` have
+  the same device type if `Pulser` is a type. They can have two different
+  device types if `Pulser` is an interface.
+- A type parameter used as a device type must be a device type. How this is
+  declared is **(open)**.
+- A type parameter that occurs only as a device type is solved in the place
+  pass, with the place arguments. Once a place argument is known, its declared
+  device type gives the type argument.
+- A type parameter that also occurs in a value type is solved in the type
+  pass. The place pass then checks that the place arguments have this device
+  type.
+
+No place rule depends on two places having the same device type: `Int@p` and
+`Int@q` stay different types. The same device type matters for lowering and
+for library code.
 
 **Distinctness.** All place parameters in scope are pairwise distinct places.
 
@@ -232,7 +269,7 @@ mod tweezer[@seq: Pulser, @det: Counter]
   and passed between siblings automatically, so the compiler has a single
   generics mechanism.
 
-### 6.3 Device types and capabilities
+### 6.3 Device types and device interfaces
 
 ```
 interface Pulser: Branch {
@@ -243,8 +280,15 @@ interface Counter: Branch {
 }
 ```
 
+- A device type is a type. The language defines none. Whether a device type
+  has values is left to its provider.
+- A device interface lists operations. The example declares `Pulser` and
+  `Counter` as interfaces. A provider can instead give device types with these
+  names and operations. The declaration `@p: Pulser` is valid in both cases,
+  but its meaning differs (section 6.1).
 - A device operation is written with the place as receiver: `@seq.pulse(mot, 5ms)`
-  **(open)**. It is looked up in the bound of that place.
+  **(open)**. It is looked up in the declared device type of that place, or in
+  its interface.
 - Capabilities are interfaces (`Branch`, `Arith`). Run-time control flow
   requires `Branch` on every place that acts inside it.
 
@@ -272,7 +316,7 @@ interface Counter: Branch {
 | 6 | Assignment `x = e` | requires `K(e) ⊇ K(x)` |
 | 7 | `if c`, `while c`, `match c` | every place that acts in the body must be in `K(c)` and satisfy `Branch` |
 | 8 | Field access `s.f` | `K` = place of the field |
-| 9 | Call `g(args)` | the places `g` runs on must be a subset of `C`; the place arguments of `g` must be pairwise different (section 6.1); each argument must be known wherever its parameter requires; bounds and link constraints of `g` must hold |
+| 9 | Call `g(args)` | the places `g` runs on must be a subset of `C`; the place arguments of `g` must be pairwise different and each must have the device type of its parameter (section 6.1); each argument must be known wherever its parameter requires; bounds and link constraints of `g` must hold |
 | 10 | Narrowing `@x { }` | `x ⊆ C`; inside, the context is `x`; other places rest for the block's duration |
 
 A place *acts* in a region if the region contains a device operation on it, a
@@ -339,9 +383,9 @@ fn parts[@a: Pulser, @c: Counter](f: fn@(a, c)(Int) -> Shot) {
 }
 ```
 
-- A bound on a place parameter restricts the parts that a function accepts.
-  A function that takes a part on `@p: Counter` rejects `f@a` above, because
-  `a` is a `Pulser`.
+- The device type of a place parameter restricts the parts that a function
+  accepts. A function that takes a part on `@p: Counter` rejects `f@a` above,
+  because `a` is not known to be a `Counter`.
 
 On the host, `@` appears only in generic lists, in types, and in projections.
 
@@ -359,14 +403,15 @@ such a library is listed in section 13, item 6.
 
 1. Name resolution.
 2. Type checking, with places ignored (`Int@a` and `Int@b` are both `Int`).
-3. Place pass: apply defaults, infer `K` and place arguments, check section 8
-   and the distinctness of place arguments (section 6.1).
+3. Place pass: apply defaults, infer `K`, place arguments and the type
+   parameters that occur only as device types, check section 8 and the
+   distinctness and device types of place arguments (section 6.1).
 4. Projection.
 5. Lowering per device type.
 
 Resolution never depends on the enclosing places. The one place-related lookup
-is a device operation, which uses the bound of the place written in the
-expression. Resolution may read declared places, never inferred ones. There is
+is a device operation, which uses the declared device type of the place written
+in the expression. Resolution may read declared places, never inferred ones. There is
 no overloading by place.
 
 ## 12. Example
@@ -443,7 +488,8 @@ shared because the condition is shared and the crossing has a fixed latency.
    place-generic host function. The places of both are unified but never bound
    to anything concrete. They are treated as fresh roles, pairwise distinct;
    how link constraints on them are discharged at run time needs a precise
-   rule.
+   rule. When a place is declared with an interface, no rule fixes its device
+   type, but lowering (section 11) needs one.
 5. **Results on the host.** The type under which a placed result such as `Shot`
    is gathered and returned to host code.
 6. **Support for library code.** A library that sends parts to hardware needs
@@ -458,14 +504,21 @@ shared because the condition is shared and the crossing has a fixed latency.
 9. **Implicit receiver.** A bare `count(t)` inside `fn atom@det` standing for
    `@det.count(t)`. Deferred; compatible with section 11 since the header is
    syntactic.
-10. **`host` as a place argument.** Forbidden for now (section 6.1). An
-    unbounded `[@p]` could accept it. Then `p` must also differ from `host`
-    wherever the item uses `host`.
+10. **`host` as a place argument.** Forbidden for now (section 6.1). A `[@p]`
+    with no device type could accept it. Then `p` must also differ from `host`
+    wherever the item uses `host`. The device type of `host` is not defined
+    either.
 11. **Equal places.** Letting an item accept the same place for two of its
     place parameters, for example `Pair[@a, @a, Int]`. The rules that ask
     whether two places differ would then need an explicit `p != q` fact.
     This would be an opt-out for one item; distinctness stays the default
     (section 14). Deferred until a program needs it.
+12. **Device type parameters.** How a type parameter is declared to be a
+    device type, so that `@p: Int` is rejected. One option is a root interface
+    that every device interface extends.
+13. **Matching of generic arguments.** Section 6.1 matches arguments per sort.
+    The other option is one positional list, with a way to skip an inferred
+    argument.
 
 ## 14. Rejected alternatives
 
@@ -477,9 +530,8 @@ shared because the condition is shared and the crossing has a fixed latency.
 - Groups of functions inheriting a place from an enclosing `@ { }`.
 - A trailing clause `fn atom() -> R on det`.
 - Static `place` declarations.
-- Handles as a language concept, either as a type `Handle[@a]` or as a device
-  type used as the type of a value. A value that refers to hardware is defined
-  by a library.
+- Handles as a language concept, such as a built-in type `Handle[@a]`. A value
+  that refers to hardware is defined by a library.
 - Resolution that depends on the enclosing places.
 - Places as ordinary type parameters bounded by a device interface
   (`[P: Pulser]`). The bound would carry rules that no other bound has, such as
@@ -488,3 +540,7 @@ shared because the condition is shared and the crossing has a fixed latency.
   compiler cannot always see that two variables hold the same place.
 - An explicit `p != q` constraint as the default, in place of implicit
   distinctness. Almost every item with two places would need one.
+- A fixed order by sort in generic lists, with places first. A place can
+  depend on a type parameter, as in `[T: Arith, @p: T]`.
+- Generic parameters that range over interfaces. A device type is a type, so
+  `T` in `@p: T` is an ordinary type parameter.
