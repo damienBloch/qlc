@@ -7,7 +7,8 @@
 //! function         = "fn" identifier [ generic_params ] [ located_on ] "(" ")" block
 //! generic_params   = "[" generic_param { "," generic_param } "]"
 //! generic_param    = place
-//! located_on      = "@" "(" identifier { "," identifier } ")"
+//! located_on       = "@" "(" located_place { "," located_place } ")"
+//! located_place    = identifier [ ":" identifier ]
 //! place            = "@" identifier
 //! block            = "{" statement* "}"
 //! statement        = print | delete | join | let
@@ -22,7 +23,7 @@
 
 use std::fmt;
 
-use crate::ast::{Expression, Function, Program, Statement};
+use crate::ast::{Expression, Function, LocatedPlace, Program, Statement};
 use crate::lexer::Token;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -99,13 +100,25 @@ impl<'a> Parser<'a> {
         Ok(names)
     }
 
-    /// Parses the places a function is located on, such as `@(a, b)`, and returns their names.
-    fn parse_located_on(&mut self) -> Result<Vec<String>, ParseError> {
+    /// Parses the places a function is located on, such as `@(a: Thread, b)`.
+    fn parse_located_on(&mut self) -> Result<Vec<LocatedPlace>, ParseError> {
         self.expect(&Token::At)?;
         self.expect(&Token::OpenParen)?;
-        let names = self.parse_comma_separated(Self::expect_identifier)?;
+        let places = self.parse_comma_separated(Self::parse_located_place)?;
         self.expect(&Token::CloseParen)?;
-        Ok(names)
+        Ok(places)
+    }
+
+    /// Parses one place a function is located on, such as `a` or `a: Thread`.
+    fn parse_located_place(&mut self) -> Result<LocatedPlace, ParseError> {
+        let name = self.expect_identifier()?;
+        let place_type = if self.peek() == Some(&Token::Colon) {
+            self.expect(&Token::Colon)?;
+            Some(self.expect_identifier()?)
+        } else {
+            None
+        };
+        Ok(LocatedPlace { name, place_type })
     }
 
     /// Parses `@a` and returns the name of the place.
@@ -266,7 +279,9 @@ mod tests {
 
     /// Parses `source`, which has one function with an empty body,
     /// and returns its generic parameters and the places it is located on.
-    fn parse_header_places(source: &str) -> Result<(Vec<String>, Option<Vec<String>>), ParseError> {
+    fn parse_header_places(
+        source: &str,
+    ) -> Result<(Vec<String>, Option<Vec<LocatedPlace>>), ParseError> {
         let mut program = parse_source(source)?;
         assert_eq!(
             program.functions.len(),
@@ -280,6 +295,22 @@ mod tests {
     /// Converts names to `String`s.
     fn names(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| name.to_string()).collect()
+    }
+
+    /// A located place named `name`, written without a place type.
+    fn place(name: &str) -> LocatedPlace {
+        LocatedPlace {
+            name: name.to_string(),
+            place_type: None,
+        }
+    }
+
+    /// A located place named `name`, written with the place type `place_type`.
+    fn typed_place(name: &str, place_type: &str) -> LocatedPlace {
+        LocatedPlace {
+            name: name.to_string(),
+            place_type: Some(place_type.to_string()),
+        }
     }
 
     /// A statement that prints the integer `value`.
@@ -390,7 +421,7 @@ mod tests {
     fn list_of_places() {
         assert_eq!(
             parse_header_places("fn f@(a, b)() {}"),
-            Ok((vec![], Some(names(&["a", "b"]))))
+            Ok((vec![], Some(vec![place("a"), place("b")])))
         );
     }
 
@@ -398,7 +429,7 @@ mod tests {
     fn list_of_one_place() {
         assert_eq!(
             parse_header_places("fn f@(a)() {}"),
-            Ok((vec![], Some(names(&["a"]))))
+            Ok((vec![], Some(vec![place("a")])))
         );
     }
 
@@ -406,7 +437,53 @@ mod tests {
     fn generic_params_and_located_on() {
         assert_eq!(
             parse_header_places("fn f[@c]@(a, b)() {}"),
-            Ok((names(&["c"]), Some(names(&["a", "b"]))))
+            Ok((names(&["c"]), Some(vec![place("a"), place("b")])))
+        );
+    }
+
+    #[test]
+    fn located_place_with_a_place_type() {
+        assert_eq!(
+            parse_header_places("fn f@(a: Thread)() {}"),
+            Ok((vec![], Some(vec![typed_place("a", "Thread")])))
+        );
+    }
+
+    #[test]
+    fn located_places_with_and_without_a_place_type() {
+        assert_eq!(
+            parse_header_places("fn f@(a: Thread, b)() {}"),
+            Ok((vec![], Some(vec![typed_place("a", "Thread"), place("b")])))
+        );
+    }
+
+    #[test]
+    fn place_type_is_any_identifier() {
+        assert_eq!(
+            parse_header_places("fn f@(a: Laser)() {}"),
+            Ok((vec![], Some(vec![typed_place("a", "Laser")])))
+        );
+    }
+
+    #[test]
+    fn colon_without_a_place_type_is_an_error() {
+        assert_eq!(
+            parse_source("fn f@(a:)() {}"),
+            Err(ParseError::UnexpectedToken {
+                expected: "identifier".to_string(),
+                found: Token::CloseParen,
+            })
+        );
+    }
+
+    #[test]
+    fn generic_param_with_a_place_type_is_an_error() {
+        assert_eq!(
+            parse_source("fn f[@a: Thread]() {}"),
+            Err(ParseError::UnexpectedToken {
+                expected: "`]`".to_string(),
+                found: Token::Colon,
+            })
         );
     }
 

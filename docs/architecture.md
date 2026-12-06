@@ -46,7 +46,10 @@ It builds the `Header` of every function before it resolves any body,
 because `thread(f@a)` names a place in the header of `f`.
 A header is what another function needs to know to use the function.
 The generic parameters (`[@c]`) and the places the function is located on (`@(a, b)`) are two separate lists.
-A header with no `@(...)` gives one place named `host`, of device type `Host`.
+A place the function is located on can have a place type, as in `@(a: Thread)`.
+The resolver resolves the place type names `Host` and `Thread`.
+They are built-in names, not keywords, so the lexer and the parser see them as identifiers.
+A header with no `@(...)` gives one place named `host`, of place type `Host`.
 In `thread(f@a)`, the resolved AST refers to the place `a` of `f` by a `LocatedPlaceId`,
 its index in the places `f` is located on.
 The resolved AST stores which function is `main`.
@@ -88,9 +91,9 @@ Today every value of a function is known by every place the function runs on.
 A function that runs on several places cannot use a value of kind `Resource`,
 because such a value cannot be copied to each place.
 Otherwise the place checker reports a `PlaceError::ResourceOnSeveralPlaces`.
-It also checks the two rules of threads: only a function located on one place of device type `Host`
-can create a thread (`PlaceError::ThreadOutsideHost`), and a thread cannot run a part on a place
-of device type `Host` (`PlaceError::ThreadOnHost`).
+It also checks the two rules of threads: only a function located on one place of type `Host`
+can create a thread (`PlaceError::ThreadOutsideHost`), and the part a thread runs must be on a place
+of place type `Thread` or with no place type (`PlaceError::ThreadOnHost`).
 The second rule keeps threads out of the parts that threads run.
 When values can be known by fewer places, the projection will need to know which places know each value.
 The place checker will then return a new representation instead of `()`.
@@ -123,7 +126,7 @@ The parts IR types are in `src/parts_ir.rs`. They are shared by the projection a
 Each of these representations has its own types for functions, statements and expressions.
 So each stage can store what it finds, and a stage does not depend on the representations of earlier stages.
 The only exceptions are the ids `FunctionId`, `VariableId` and `LocatedPlaceId`, and the header types
-`Header`, `LocatedPlace` and `DeviceType`: they are defined in `src/resolved_ast.rs`,
+`Header`, `LocatedPlace` and `PlaceType`: they are defined in `src/resolved_ast.rs`,
 and the later representations use them too.
 
 Each stage is one public function.

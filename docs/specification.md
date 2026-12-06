@@ -26,7 +26,7 @@ There are no comments.
 | keyword     | `fn`, `let`, `print`, `delete`, `sim_device`, `thread`, `join`       |
 | identifier  | an ASCII letter or `_`, followed by ASCII letters, digits or `_`; not a keyword |
 | integer     | one or more ASCII digits, in base 10                                 |
-| punctuation | `(`, `)`, `{`, `}`, `[`, `]`, `;`, `=`, `,`, `@`                     |
+| punctuation | `(`, `)`, `{`, `}`, `[`, `]`, `;`, `=`, `,`, `@`, `:`                |
 
 - Each token is as long as possible. For example, `letx` is one identifier, not `let` followed by `x`.
 - An integer must be at most 9223372036854775807 (2^63 − 1). Leading zeros are allowed.
@@ -39,7 +39,8 @@ program          = function*
 function         = "fn" identifier [ generic_params ] [ located_on ] "(" ")" block
 generic_params   = "[" generic_param { "," generic_param } "]"
 generic_param    = place
-located_on       = "@" "(" identifier { "," identifier } ")"
+located_on       = "@" "(" located_place { "," located_place } ")"
+located_place    = identifier [ ":" identifier ]
 place            = "@" identifier
 block            = "{" statement* "}"
 statement        = print | delete | join | let
@@ -68,23 +69,30 @@ A program that does not follow this grammar is rejected.
 A place is a participant that runs code. `docs/places.md` describes the place system that qlc aims for.
 
 ```text
-fn hello@(a, b)() { ... }   // declares a and b; runs on a and b
-fn helper[@a]() { ... }     // declares a and host; runs on host
-fn main() { ... }           // declares host; runs on host
+fn hello@(a, b)() { ... }       // declares a and b; runs on a and b
+fn work@(a: Thread)() { ... }   // declares a, of place type Thread; runs on a
+fn helper[@a]() { ... }         // declares a and host; runs on host
+fn main() { ... }               // declares host; runs on host
 ```
 
 - `@(a, b)` declares the places the function **runs on**.
+- `@(a: T)` gives the place `a` the **place type** `T`.
+  A place with no `: T` has any place type.
+- The place types are `Host`, the computer that runs qlc,
+  and `Thread`, a thread of this computer. Any other name is an error.
+  `Host` and `Thread` are not keywords.
 - `[...]` is the list of the **generic parameters** of the function.
   For now a generic parameter is a place that the function mentions but does not run on.
   So `[@a]` declares a place that the function mentions but does not run on.
 - Both lists declare the **place parameters** of the function.
   A name can be declared only once, in one list or across the two lists.
   Two place parameters are always different places.
-- A header with no `@(...)` declares one place named `host`. This is the host,
-  the computer that runs qlc. The function runs on it.
+- A header with no `@(...)` is the same as `@(host: Host)`. It declares one place named `host`,
+  of place type `Host`. The function runs on it.
 - `host` is not a reserved name. So `fn f@(host)()` declares an ordinary place named `host`,
-  and `fn f[@host]()` is rejected because it declares `host` twice.
-- `main` has neither list. So it runs on the host only.
+  with no place type, and `fn f[@host]()` is rejected because it declares `host` twice.
+- `main` has no generic parameters and is located on one place of type `Host`.
+  So `fn main()` and `fn main@(h: Host)()` are valid, and `fn main@(a)()` is rejected.
 
 Place names are separate from function and variable names.
 
@@ -110,9 +118,10 @@ A **part** of a function is its code on one of the places it runs on.
 - `a` is a place declared in the header of `f`, not in the function that contains the expression.
   A name that the header of `f` does not declare is an error.
   It must be one of the places `f` runs on. Otherwise the program is rejected.
-- Only a function that runs on the host only can create a thread.
-- A thread cannot run the part of a function on the host,
-  that is, the part of a function whose header has no `@(...)`.
+- Only a function located on one place of type `Host` can create a thread.
+- `thread(f@a)` runs the part on a thread, so `a` must have the place type `Thread`
+  or no place type.
+- The place type `Thread` is not the type `ThreadHandle`, which is the type of the value of `thread(f@a)`.
 
 ```text
 fn work@(a)() {

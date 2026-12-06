@@ -18,13 +18,29 @@ pub struct Function {
     /// - `fn f[@c]@(a, b)() {}` gives `["c"]`.
     /// - `fn f() {}` gives `[]`.
     pub generic_params: Vec<String>,
-    /// The names of the places the function is located on, as written after the `@`.
+    /// The places the function is located on, as written after the `@`.
     ///
-    /// - `fn f@(a, b)() {}` gives `Some(["a", "b"])`.
-    /// - `fn f[@c]@(a)() {}` gives `Some(["a"])`.
+    /// - `fn f@(a: Thread, b)() {}` gives
+    ///   `Some([LocatedPlace { name: "a", place_type: Some("Thread") }, LocatedPlace { name: "b", place_type: None }])`.
+    /// - `fn f[@c]@(a)() {}` gives `Some([LocatedPlace { name: "a", place_type: None }])`.
     /// - `fn f() {}` gives `None`.
-    pub located_on: Option<Vec<String>>,
+    pub located_on: Option<Vec<LocatedPlace>>,
     pub body: Vec<Statement>,
+}
+
+/// A place that a function is located on, as written in its header.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LocatedPlace {
+    /// The name of the place.
+    ///
+    /// - `fn f@(a)() {}` gives `"a"`.
+    /// - `fn f@(a: Thread)() {}` gives `"a"`.
+    pub name: String,
+    /// The name of the place type of the place, as written after the `:`.
+    ///
+    /// - `fn f@(a: Thread)() {}` gives `Some("Thread")`.
+    /// - `fn f@(a)() {}` gives `None`.
+    pub place_type: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]

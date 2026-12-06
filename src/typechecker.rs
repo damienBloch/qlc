@@ -155,11 +155,11 @@ mod tests {
         resolved_ast::Function::new(Header::on_host(name.to_string()), body, variable_names)
     }
 
-    /// A located place named `name`, with no device type.
+    /// A located place named `name`, with no place type.
     fn place(name: &str) -> LocatedPlace {
         LocatedPlace {
             name: name.to_string(),
-            device_type: None,
+            place_type: None,
         }
     }
 
@@ -376,7 +376,7 @@ mod tests {
     }
 
     #[test]
-    fn function_on_a_place_without_device_type_is_accepted() {
+    fn function_on_a_place_without_place_type_is_accepted() {
         let main = host_function("main", vec![], vec![]);
         let helper = resolved_ast::Function::new(
             Header::new("helper".to_string(), vec![], vec![place("a")]),

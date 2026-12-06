@@ -34,6 +34,8 @@ pub enum Token {
     OpenBracket,
     CloseBracket,
     Comma,
+    /// `:`, which comes before the place type of a place.
+    Colon,
 }
 
 impl fmt::Display for Token {
@@ -58,6 +60,7 @@ impl fmt::Display for Token {
             Token::OpenBracket => write!(f, "`[`"),
             Token::CloseBracket => write!(f, "`]`"),
             Token::Comma => write!(f, "`,`"),
+            Token::Colon => write!(f, "`:`"),
         }
     }
 }
@@ -119,6 +122,7 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, LexError> {
                 '[' => Token::OpenBracket,
                 ']' => Token::CloseBracket,
                 ',' => Token::Comma,
+                ':' => Token::Colon,
                 _ => return Err(LexError::UnexpectedCharacter(c)),
             };
             tokens.push(token);
@@ -312,6 +316,15 @@ mod tests {
                 identifier("b"),
                 Token::CloseParen,
             ])
+        );
+    }
+
+    #[test]
+    fn located_place_with_a_place_type() {
+        // A place type is an identifier, not a keyword.
+        assert_eq!(
+            tokenize("a: Thread"),
+            Ok(vec![identifier("a"), Token::Colon, identifier("Thread")])
         );
     }
 

@@ -10,7 +10,7 @@
 //! 3. each variable is set before it is read.
 
 pub use crate::resolved_ast::{
-    DeviceType, FunctionId, Header, LocatedPlace, LocatedPlaceId, VariableId,
+    FunctionId, Header, LocatedPlace, LocatedPlaceId, PlaceType, VariableId,
 };
 use crate::types::Type;
 

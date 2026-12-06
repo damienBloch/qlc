@@ -203,25 +203,27 @@ pub enum Expression {
 pub struct LocatedPlace {
     /// The name of the place, without the `@`.
     pub name: String,
-    /// The device type of the place. `None` means any device type.
-    pub device_type: Option<DeviceType>,
+    /// The place type of the place. `None` means any place type.
+    pub place_type: Option<PlaceType>,
 }
 
 impl LocatedPlace {
-    /// The place named `host`, of device type [`DeviceType::Host`].
+    /// The place named `host`, of place type [`PlaceType::Host`].
     pub fn host() -> Self {
         LocatedPlace {
             name: "host".to_string(),
-            device_type: Some(DeviceType::Host),
+            place_type: Some(PlaceType::Host),
         }
     }
 }
 
 /// The type of a place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeviceType {
+pub enum PlaceType {
     /// The computer that runs qlc.
     Host,
+    /// A thread of the computer that runs qlc.
+    Thread,
 }
 
 /// The index of a function in the functions of a program.
@@ -287,14 +289,14 @@ mod tests {
     }
 
     /// The header of a function `f` with the generic parameters `generic_params`,
-    /// located on places named `located_on`, with no device type.
+    /// located on places named `located_on`, with no place type.
     fn header(generic_params: &[&str], located_on: &[&str]) -> Header {
         let generic_params = generic_params.iter().map(|name| name.to_string()).collect();
         let located_on = located_on
             .iter()
             .map(|name| LocatedPlace {
                 name: name.to_string(),
-                device_type: None,
+                place_type: None,
             })
             .collect();
         Header::new("f".to_string(), generic_params, located_on)

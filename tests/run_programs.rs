@@ -153,19 +153,33 @@ fn missing_file() {
     assert!(stderr(&output).starts_with("error: cannot read"));
 }
 
+/// The error for a `main` function whose header is not valid.
+const INVALID_MAIN_HEADER: &str = "the `main` function must have no generic parameters \
+                                   and be located on one place of type `Host`";
+
 #[test]
-fn main_with_place_parameters() {
+fn main_with_generic_params() {
     assert_error(
         &run_program("main_with_place_parameters.ql"),
-        "the `main` function cannot have place parameters",
+        INVALID_MAIN_HEADER,
     );
 }
 
 #[test]
-fn main_on_a_place() {
+fn main_on_a_place_without_place_type() {
+    assert_error(&run_program("main_on_a_place.ql"), INVALID_MAIN_HEADER);
+}
+
+#[test]
+fn main_written_on_host() {
+    assert_success(&run_program("main_written_on_host.ql"), "1\n");
+}
+
+#[test]
+fn unknown_place_type() {
     assert_error(
-        &run_program("main_on_a_place.ql"),
-        "the `main` function cannot have place parameters",
+        &run_program("unknown_place_type.ql"),
+        "unknown place type `Laser`",
     );
 }
 
@@ -254,6 +268,19 @@ fn thread_on_a_place_named_host() {
 fn thread_of_a_host_function() {
     assert_error(
         &run_program("thread_of_a_host_function.ql"),
+        "a thread cannot run the part of function `work` on the host",
+    );
+}
+
+#[test]
+fn thread_on_a_place_of_place_type_thread() {
+    assert_success(&run_program("thread_on_a_thread_place.ql"), "1\n");
+}
+
+#[test]
+fn thread_on_a_place_of_place_type_host() {
+    assert_error(
+        &run_program("thread_on_a_host_place.ql"),
         "a thread cannot run the part of function `work` on the host",
     );
 }

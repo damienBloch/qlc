@@ -69,11 +69,11 @@ mod tests {
         Function::new(header, body, variables)
     }
 
-    /// A located place named `name`, with no device type.
+    /// A located place named `name`, with no place type.
     fn place(name: &str) -> LocatedPlace {
         LocatedPlace {
             name: name.to_string(),
-            device_type: None,
+            place_type: None,
         }
     }
 

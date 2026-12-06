@@ -5,12 +5,13 @@
 //! So a function that runs on several places cannot use a value of kind `Resource`.
 //!
 //! A thread runs the part of a function on one place.
-//! Only a function located on one place, of device type `Host`, can create a thread.
-//! The part a thread runs cannot be on a place of device type `Host`.
+//! Only a function located on one place, of place type `Host`, can create a thread.
+//! `thread(f@a)` gives a thread to the place `a`, so `a` must accept a `Thread`:
+//! its place type is `Thread`, or it has no place type.
 
 use std::fmt;
 
-use crate::typed_ast::{DeviceType, Expression, Function, Program, Statement};
+use crate::typed_ast::{Expression, Function, PlaceType, Program, Statement};
 use crate::types::{Kind, Type};
 
 /// An error in where the values of a program are known.
@@ -20,9 +21,10 @@ pub enum PlaceError {
     /// whose kind is `Resource`.
     ResourceOnSeveralPlaces { function: String, value_type: Type },
     /// The function named `function` creates a thread,
-    /// but it is not located on exactly one place of device type `Host`.
+    /// but it is not located on exactly one place of type `Host`.
     ThreadOutsideHost { function: String },
-    /// A thread would run the part of the function named `function` on the host.
+    /// A thread would run the part of the function named `function` on a place
+    /// of place type `Host`, which does not accept a `Thread`.
     ThreadOnHost { function: String },
 }
 
@@ -86,7 +88,7 @@ fn check_thread(
     };
     let is_on_host_only = matches!(
         function.header().located_on(),
-        [only] if only.device_type == Some(DeviceType::Host)
+        [only] if only.place_type == Some(PlaceType::Host)
     );
     if !is_on_host_only {
         return Err(PlaceError::ThreadOutsideHost {
@@ -94,12 +96,12 @@ fn check_thread(
         });
     }
     let part_header = program.function(*part).header();
-    if part_header.located_place(*place).device_type == Some(DeviceType::Host) {
-        return Err(PlaceError::ThreadOnHost {
+    match part_header.located_place(*place).place_type {
+        None | Some(PlaceType::Thread) => Ok(()),
+        Some(PlaceType::Host) => Err(PlaceError::ThreadOnHost {
             function: part_header.name().to_string(),
-        });
+        }),
     }
-    Ok(())
 }
 
 /// Checks that `expression`, which is in the body of `function`,
@@ -169,11 +171,19 @@ mod tests {
         Function::new(Header::on_host("main".to_string()), vec![], vec![])
     }
 
-    /// A located place named `name`, with no device type.
+    /// A located place named `name`, with no place type.
     fn place(name: &str) -> LocatedPlace {
         LocatedPlace {
             name: name.to_string(),
-            device_type: None,
+            place_type: None,
+        }
+    }
+
+    /// A located place named `name`, of place type `place_type`.
+    fn typed_place(name: &str, place_type: PlaceType) -> LocatedPlace {
+        LocatedPlace {
+            name: name.to_string(),
+            place_type: Some(place_type),
         }
     }
 
@@ -227,12 +237,44 @@ mod tests {
     }
 
     #[test]
-    fn thread_created_by_the_host_is_accepted() {
+    fn thread_on_a_place_without_place_type_is_accepted() {
         assert_eq!(check_thread(vec![LocatedPlace::host()], vec![a()]), Ok(()));
     }
 
     #[test]
-    fn thread_on_a_place_named_host_without_device_type_is_accepted() {
+    fn thread_on_a_place_of_place_type_thread_is_accepted() {
+        assert_eq!(
+            check_thread(
+                vec![LocatedPlace::host()],
+                vec![typed_place("a", PlaceType::Thread)]
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn thread_on_a_place_of_place_type_host_not_named_host_is_an_error() {
+        assert_eq!(
+            check_thread(
+                vec![LocatedPlace::host()],
+                vec![typed_place("h", PlaceType::Host)]
+            ),
+            Err(PlaceError::ThreadOnHost {
+                function: "f".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn thread_created_by_a_function_on_one_place_of_place_type_host_is_accepted() {
+        assert_eq!(
+            check_thread(vec![typed_place("h", PlaceType::Host)], vec![a()]),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn thread_on_a_place_named_host_without_place_type_is_accepted() {
         assert_eq!(
             check_thread(vec![LocatedPlace::host()], vec![place("host")]),
             Ok(())
