@@ -42,8 +42,9 @@ flowchart LR
 
 The resolver checks the names of the program: function names must be unique,
 there must be a `main` function, and each variable must be defined before it is used.
-It also resolves the places of each function header: each place is the built-in `host`
-or a place parameter of the function, referred to by a `PlaceParameterId`.
+It also resolves the places of each function header: both lists of a header declare
+place parameters, each referred to by a `PlaceParameterId`.
+A header with no `@(...)` gives a function that runs on `Place::Host`.
 It resolves the headers of every function before it resolves any body,
 because `thread(f@a)` names a place in the header of `f`.
 The place parameters of a function and the places it runs on are stored together in a `FunctionPlaces`.
@@ -86,8 +87,8 @@ Today every value of a function is known by every place the function runs on.
 A function that runs on several places cannot use a value of kind `Resource`,
 because such a value cannot be copied to each place.
 Otherwise the place checker reports a `PlaceError::ResourceOnSeveralPlaces`.
-It also checks the two rules of threads: only a function that runs on `host` only can create
-a thread (`PlaceError::ThreadOutsideHost`), and a thread cannot run a part on `host`
+It also checks the two rules of threads: only a function that runs on the host only can create
+a thread (`PlaceError::ThreadOutsideHost`), and a thread cannot run a part on the host
 (`PlaceError::ThreadOnHost`). The second rule keeps threads out of the parts that threads run.
 When values can be known by fewer places, the projection will need to know which places know each value.
 The place checker will then return a new representation instead of `()`.

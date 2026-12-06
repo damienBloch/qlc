@@ -1,4 +1,4 @@
-fn work[@a, @b]@a() {}
+fn work[@b]@(a)() {}
 
 fn main() {
     let t = thread(work@b);

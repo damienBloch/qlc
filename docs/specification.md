@@ -36,9 +36,10 @@ There are no comments.
 
 ```text
 program          = function*
-function         = "fn" identifier [ place_parameters ] [ places ] "(" ")" block
-place_parameters = "[" place { "," place } "]"
-places           = place | "@" "(" identifier { "," identifier } ")"
+function         = "fn" identifier [ generic_params ] [ located_on ] "(" ")" block
+generic_params   = "[" generic_param { "," generic_param } "]"
+generic_param    = place
+located_on       = "@" "(" identifier { "," identifier } ")"
 place            = "@" identifier
 block            = "{" statement* "}"
 statement        = print | delete | join | let
@@ -67,22 +68,23 @@ A program that does not follow this grammar is rejected.
 A place is a participant that runs code. `docs/places.md` describes the place system that qlc aims for.
 
 ```text
-fn hello[@a, @b]@(a, b)() { ... }   // place parameters a and b; runs on a and b
-fn helper[@a]() { ... }             // place parameter a; runs on host
-fn main@host() { ... }              // runs on host; the same as `fn main()`
+fn hello@(a, b)() { ... }   // declares a and b; runs on a and b
+fn helper[@a]() { ... }     // declares a and host; runs on host
+fn main() { ... }           // declares host; runs on host
 ```
 
-- `[@a, @b]` declares the **place parameters** of the function.
-  Two place parameters of a function cannot have the same name.
+- `@(a, b)` declares the places the function **runs on**.
+- `[...]` is the list of the **generic parameters** of the function.
+  For now a generic parameter is a place that the function mentions but does not run on.
+  So `[@a]` declares a place that the function mentions but does not run on.
+- Both lists declare the **place parameters** of the function.
+  A name can be declared only once, in one list or across the two lists.
   Two place parameters are always different places.
-- `@a` or `@(a, b)` gives the places the function **runs on**. A place cannot be listed twice.
-- In the places a function runs on, a name refers to a place parameter of the function.
-  Otherwise, `host` refers to the built-in place `host`, the computer that runs qlc.
-  Any other name is an error.
-  So a place parameter named `host` hides the built-in place.
-- A function whose header does not give its places runs on the built-in place `host`.
-  This is true even if it has place parameters.
-- `main` cannot have place parameters. So it runs on `host` only.
+- A header with no `@(...)` declares one place named `host`. This is the host,
+  the computer that runs qlc. The function runs on it.
+- `host` is not a reserved name. So `fn f@(host)()` declares an ordinary place named `host`,
+  and `fn f[@host]()` is rejected because it declares `host` twice.
+- `main` has neither list. So it runs on the host only.
 
 Place names are separate from function and variable names.
 
@@ -92,7 +94,7 @@ A value of kind Resource cannot be copied.
 So a function that runs on several places cannot use a value of kind Resource.
 
 ```text
-fn hello[@a, @b]@(a, b)() {
+fn hello@(a, b)() {
     let d = sim_device();   // rejected: a SimDevice cannot be known by both a and b
     delete(d);
 }
@@ -105,13 +107,15 @@ A **part** of a function is its code on one of the places it runs on.
 
 - `f` is a function of the program. It can be defined before or after the `thread` expression.
   Any other name is an error.
-- `a` is a place of the header of `f`, not of the function that contains the expression.
+- `a` is a place declared in the header of `f`, not in the function that contains the expression.
+  A name that the header of `f` does not declare is an error.
   It must be one of the places `f` runs on. Otherwise the program is rejected.
-- Only a function that runs on `host` only can create a thread.
-- A thread cannot run the part of a function on `host`.
+- Only a function that runs on the host only can create a thread.
+- A thread cannot run the part of a function on the host,
+  that is, the part of a function whose header has no `@(...)`.
 
 ```text
-fn work[@a]@a() {
+fn work@(a)() {
     print(1);
 }
 
@@ -122,8 +126,8 @@ fn main() {
 }
 ```
 
-So `main` runs on `host`, and the code of a function that runs on other places runs
-only in a thread. A function that runs on `host` other than `main` never runs.
+So `main` runs on the host, and the code of a function that runs on other places runs
+only in a thread. A function that runs on the host other than `main` never runs.
 
 ## Variables
 

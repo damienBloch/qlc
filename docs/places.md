@@ -15,8 +15,8 @@ collected in section 13.
 | Term | Meaning |
 |---|---|
 | Place | A static name for a participant. It is a role, not a physical device. Two different place names in the same scope denote different places. |
-| `host` | Built-in place. Top-level code with no place annotation belongs to it. |
-| Device type | The type of a place, written after its colon: `p: T`. It gives the operations that the place offers. Device types are provided by libraries and back ends, not by the language. |
+| `host` | The place of a function with no `@(...)`. Such a header is short for `@(host: Host)`. The name `host` is not reserved. |
+| Device type | The type of a place, written after its colon: `p: T`. It gives the operations that the place offers. Device types are provided by libraries and back ends, not by the language. The only built-in device type is `Host`. |
 | Device interface | An interface that device types satisfy. It lists operations (`Pulser`) or capabilities (`Arith`). |
 | Located | A value is located on the places where it has a part. A function is located on the places it runs on. |
 | Context | Inside a body, the places named by the nearest enclosing `@`: the item header or a `@x { }` block. In a host function it is `{host}`. |
@@ -136,7 +136,11 @@ fn shot@(seq: Pulser, det: Counter)(max: Int) -> Shot@(seq, det)
 ```
 
 - A function runs on the places of its `@(...)`.
-- A function with no `@(...)` runs on the host.
+- A function with no `@(...)` runs on the host. Its header is short for
+  `@(host: Host)`: it declares one place named `host`, of the built-in device
+  type `Host`.
+- The name `host` is not reserved. `fn f@(host)` declares an ordinary place
+  named `host`, of any device type.
 - A function can mention a place without running on it. Such a place is
   declared in `[...]` (section 6.1).
 
@@ -299,8 +303,8 @@ interface Counter: Branch {
 }
 ```
 
-- A device type is a type. The language defines none. Whether a device type
-  has values is left to its provider.
+- A device type is a type. The language defines one, `Host` (section 5.1).
+  Whether a device type has values is left to its provider.
 - A device interface lists operations. The example declares `Pulser` and
   `Counter` as interfaces. A provider can instead give device types with these
   names and operations. The declaration `p: Pulser` is valid in both cases,
@@ -588,8 +592,8 @@ shared because the condition is shared and `send` has a fixed duration.
    header is syntactic.
 10. **`host` as a place argument.** Forbidden for now (section 6.1). A place
     with no device type could accept it. Then that place must also differ from
-    `host` wherever the item uses `host`. The device type of `host` is not
-    defined either.
+    `host` wherever the item uses `host`. The device type of `host` is `Host`
+    (section 5.1).
 11. **Equal places.** Letting an item accept the same place for two of its
     place parameters, for example `Pair[Int]@(a, a)`. The rules that ask
     whether two places differ would then need an explicit `p != q` fact.

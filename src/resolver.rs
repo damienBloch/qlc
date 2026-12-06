@@ -6,10 +6,12 @@
 //! and the name refers to the new variable after this `let`.
 //!
 //! Places have their own names, separate from functions and variables.
-//! In a function header, a place name refers to a place parameter of the function,
-//! or else to the built-in place `host`. So a place parameter named `host` hides the built-in place.
-//! A function whose header does not give its places runs on the built-in place `host`.
-//! The `main` function has no place parameters, so it runs on `host` only.
+//! In a function header, both `[@c]` and `@(a, b)` declare place parameters,
+//! and each name is declared only once.
+//! The function runs on the places of `@(a, b)`.
+//! A header with no `@(...)` declares one place named `host`, the host, and the function runs on it.
+//! `host` is not a reserved name: `fn f@(host)()` declares an ordinary place parameter.
+//! The `main` function has no place lists, so it runs on the host only.
 //! In `thread(f@a)`, `f` is a function of the program and `a` is a place `f` runs on,
 //! so the place name is resolved in the header of `f`, not in the enclosing function.
 
@@ -30,11 +32,11 @@ pub enum ResolveError {
         function: String,
         place: String,
     },
-    /// Two place parameters of a function have this name.
+    /// A function header declares a place with this name more than once.
     DuplicatePlaceParameter(String),
+    /// In `thread(f@x)`, the header of `f` does not declare a place named `x`.
     UnknownPlace(String),
-    /// A function header lists this place twice in the places the function runs on.
-    DuplicatePlace(String),
+    /// The `main` function has `[@a]` or `@(a)` in its header.
     MainWithPlaceParameters,
 }
 
@@ -54,9 +56,6 @@ impl fmt::Display for ResolveError {
                 write!(f, "place parameter `@{name}` is declared more than once")
             }
             ResolveError::UnknownPlace(name) => write!(f, "unknown place `@{name}`"),
-            ResolveError::DuplicatePlace(name) => {
-                write!(f, "place `@{name}` is listed more than once")
-            }
             ResolveError::MainWithPlaceParameters => {
                 write!(f, "the `main` function cannot have place parameters")
             }
@@ -72,7 +71,8 @@ pub fn resolve(program: ast::Program) -> Result<resolved_ast::Program, ResolveEr
         .iter()
         .position(|function| function.name == "main")
         .ok_or(ResolveError::MissingMain)?;
-    if !program.functions[main].place_parameters.is_empty() {
+    let main_function = &program.functions[main];
+    if !main_function.generic_params.is_empty() || main_function.located_on.is_some() {
         return Err(ResolveError::MainWithPlaceParameters);
     }
     // The places of every function are resolved first,
@@ -103,16 +103,25 @@ fn check_no_duplicate_functions(program: &ast::Program) -> Result<(), ResolveErr
 }
 
 /// Resolves the places in the header of `function`.
+/// The place parameters are the generic parameters followed by the places the function is located on.
 fn resolve_function_places(function: &ast::Function) -> Result<FunctionPlaces, ResolveError> {
-    check_no_duplicate_place_parameters(&function.place_parameters)?;
-    let run_on = match &function.places {
-        Some(names) => resolve_places(names, &function.place_parameters)?,
-        None => vec![Place::Host],
+    let generic_count = function.generic_params.len();
+    let mut parameter_names = function.generic_params.clone();
+    parameter_names.extend(function.located_on.iter().flatten().cloned());
+    check_no_duplicate_place_parameters(&parameter_names)?;
+    let run_on = match &function.located_on {
+        Some(names) => (generic_count..generic_count + names.len())
+            .map(|index| Place::Parameter(PlaceParameterId(index)))
+            .collect(),
+        None => {
+            // A header with no `@(...)` already declares the place `host`.
+            if parameter_names.iter().any(|name| name == "host") {
+                return Err(ResolveError::DuplicatePlaceParameter("host".to_string()));
+            }
+            vec![Place::Host]
+        }
     };
-    Ok(FunctionPlaces::new(
-        function.place_parameters.clone(),
-        run_on,
-    ))
+    Ok(FunctionPlaces::new(parameter_names, run_on))
 }
 
 /// Resolves the body of `function`, whose id is `id`.
@@ -146,32 +155,16 @@ fn check_no_duplicate_place_parameters(names: &[String]) -> Result<(), ResolveEr
     Ok(())
 }
 
-/// Resolves the places a function runs on, named `names`.
-/// `place_parameters` contains the names of the place parameters of the function.
-fn resolve_places(
-    names: &[String],
-    place_parameters: &[String],
-) -> Result<Vec<Place>, ResolveError> {
-    let mut places = Vec::new();
-    for name in names {
-        let place = resolve_place(name, place_parameters)?;
-        if places.contains(&place) {
-            return Err(ResolveError::DuplicatePlace(name.clone()));
-        }
-        places.push(place);
-    }
-    Ok(places)
-}
-
-/// Resolves the place named `name`.
-/// `place_parameters` contains the names of the place parameters of its function.
-fn resolve_place(name: &str, place_parameters: &[String]) -> Result<Place, ResolveError> {
-    if let Some(index) = place_parameters
+/// Resolves the place named `name` in the header of a function whose places are `places`.
+/// `host` is the host only if the function has no place parameter named `host` and runs on the host.
+fn resolve_place(name: &str, places: &FunctionPlaces) -> Result<Place, ResolveError> {
+    if let Some(index) = places
+        .parameter_names()
         .iter()
         .position(|parameter| parameter == name)
     {
         Ok(Place::Parameter(PlaceParameterId(index)))
-    } else if name == "host" {
+    } else if name == "host" && places.run_on().contains(&Place::Host) {
         Ok(Place::Host)
     } else {
         Err(ResolveError::UnknownPlace(name.to_string()))
@@ -255,6 +248,7 @@ impl Functions {
     }
 
     /// Resolves the part of the function named `function_name` on the place named `place_name`.
+    /// The place name is looked up in the header of this function.
     fn lookup_part(
         &self,
         function_name: &str,
@@ -265,7 +259,7 @@ impl Functions {
             .get(function_name)
             .ok_or_else(|| ResolveError::UnknownFunction(function_name.to_string()))?;
         let places = self.places(id);
-        let place = resolve_place(place_name, places.parameter_names())?;
+        let place = resolve_place(place_name, places)?;
         if !places.run_on().contains(&place) {
             return Err(ResolveError::FunctionDoesNotRunOnPlace {
                 function: function_name.to_string(),
@@ -326,24 +320,24 @@ mod tests {
     fn ast_function(name: &str, body: Vec<ast::Statement>) -> ast::Function {
         ast::Function {
             name: name.to_string(),
-            place_parameters: vec![],
-            places: None,
+            generic_params: vec![],
+            located_on: None,
             body,
         }
     }
 
-    /// An empty AST function named `name`, with the place parameters `place_parameters`
-    /// and the places `places`, as written in its header.
+    /// An empty AST function named `name`, with the generic parameters `generic_params`
+    /// and the places `located_on`, as written in its header.
     fn ast_function_with_places(
         name: &str,
-        place_parameters: &[&str],
-        places: Option<&[&str]>,
+        generic_params: &[&str],
+        located_on: Option<&[&str]>,
     ) -> ast::Function {
         let to_strings = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
         ast::Function {
             name: name.to_string(),
-            place_parameters: to_strings(place_parameters),
-            places: places.map(to_strings),
+            generic_params: to_strings(generic_params),
+            located_on: located_on.map(to_strings),
             body: vec![],
         }
     }
@@ -358,21 +352,29 @@ mod tests {
     /// Resolves a program with an empty `main` and the function `f`, as in [`ast_function_with_places`].
     /// Returns the places `f` runs on.
     fn places_of_f(
-        place_parameters: &[&str],
-        places: Option<&[&str]>,
+        generic_params: &[&str],
+        located_on: Option<&[&str]>,
     ) -> Result<Vec<Place>, ResolveError> {
-        let function = ast_function_with_places("f", place_parameters, places);
+        let function = ast_function_with_places("f", generic_params, located_on);
         Ok(resolve_with(function)?.functions()[1]
             .places()
             .run_on()
             .to_vec())
     }
 
-    /// Resolves a program whose only function is `main`.
-    fn resolve_main(main: ast::Function) -> Result<resolved_ast::Program, ResolveError> {
+    /// Returns the error found when resolving a program whose only function is `main`,
+    /// with the generic parameters `generic_params` and the places `located_on`,
+    /// as in [`ast_function_with_places`].
+    fn main_with_places_error(
+        generic_params: &[&str],
+        located_on: Option<&[&str]>,
+    ) -> ResolveError {
+        let main = ast_function_with_places("main", generic_params, located_on);
         resolve(ast::Program {
             functions: vec![main],
         })
+        .err()
+        .expect("the program should be invalid")
     }
 
     /// A resolved place parameter.
@@ -428,13 +430,32 @@ mod tests {
     }
 
     /// A program with a `main` function with the body `body`,
-    /// and a function `work` that runs on its place parameter `a`.
+    /// and a function `fn work@(a)`.
     fn program_with_work(body: Vec<ast::Statement>) -> ast::Program {
         ast::Program {
             functions: vec![
                 ast_function("main", body),
-                ast_function_with_places("work", &["a"], Some(&["a"])),
+                ast_function_with_places("work", &[], Some(&["a"])),
             ],
+        }
+    }
+
+    /// Resolves a program with the function `work` and a `main` function
+    /// whose body is `let t = thread(work@place);`.
+    /// Returns the place of the thread.
+    fn thread_place(work: ast::Function, place: &str) -> Result<Place, ResolveError> {
+        let main = ast_function("main", vec![ast_let("t", ast_thread("work", place))]);
+        let program = resolve(ast::Program {
+            functions: vec![main, work],
+        })?;
+        match program.function(program.main()).body() {
+            [
+                resolved_ast::Statement::Let {
+                    value: resolved_ast::Expression::NewThread { place, .. },
+                    ..
+                },
+            ] => Ok(*place),
+            body => panic!("the body of `main` should be one `let` of a thread, found {body:?}"),
         }
     }
 
@@ -492,14 +513,35 @@ mod tests {
     }
 
     #[test]
-    fn thread_on_a_place_the_function_does_not_run_on_is_an_error() {
+    fn thread_on_host_of_a_function_located_on_place_parameters_is_an_error() {
         assert_eq!(
             work_body_error(vec![ast_let("t", ast_thread("work", "host"))]),
-            ResolveError::FunctionDoesNotRunOnPlace {
-                function: "work".to_string(),
-                place: "host".to_string(),
-            }
+            ResolveError::UnknownPlace("host".to_string())
         );
+    }
+
+    #[test]
+    fn thread_on_a_place_the_function_does_not_run_on_is_an_error() {
+        let work = ast_function_with_places("work", &["b"], Some(&["a"]));
+        assert_eq!(
+            thread_place(work, "b"),
+            Err(ResolveError::FunctionDoesNotRunOnPlace {
+                function: "work".to_string(),
+                place: "b".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn thread_on_host_of_a_function_on_the_host_runs_on_the_host() {
+        let work = ast_function_with_places("work", &[], None);
+        assert_eq!(thread_place(work, "host"), Ok(Place::Host));
+    }
+
+    #[test]
+    fn thread_on_a_place_parameter_named_host_runs_on_this_place_parameter() {
+        let work = ast_function_with_places("work", &[], Some(&["host"]));
+        assert_eq!(thread_place(work, "host"), Ok(parameter(0)));
     }
 
     #[test]
@@ -711,103 +753,104 @@ mod tests {
     }
 
     #[test]
-    fn function_without_places_runs_on_host() {
+    fn function_without_located_on_runs_on_host() {
         assert_eq!(places_of_f(&[], None), Ok(vec![Place::Host]));
     }
 
     #[test]
-    fn host_is_a_built_in_place() {
-        assert_eq!(places_of_f(&[], Some(&["host"])), Ok(vec![Place::Host]));
-    }
-
-    #[test]
-    fn places_refer_to_place_parameters() {
+    fn function_runs_on_the_places_it_is_located_on() {
         assert_eq!(
-            places_of_f(&["a", "b"], Some(&["b", "a"])),
-            Ok(vec![parameter(1), parameter(0)])
+            places_of_f(&[], Some(&["a", "b"])),
+            Ok(vec![parameter(0), parameter(1)])
         );
     }
 
     #[test]
-    fn function_can_run_on_host_and_a_place_parameter() {
+    fn located_on_places_come_after_generic_params() {
         assert_eq!(
-            places_of_f(&["a"], Some(&["host", "a"])),
-            Ok(vec![Place::Host, parameter(0)])
+            places_of_f(&["c"], Some(&["a", "b"])),
+            Ok(vec![parameter(1), parameter(2)])
         );
     }
 
     #[test]
-    fn function_with_place_parameters_and_without_places_runs_on_host() {
+    fn place_parameter_names_are_the_generic_params_then_the_located_on_places() {
+        let function = ast_function_with_places("f", &["c"], Some(&["a", "b"]));
+        let program = resolve_with(function).expect("the program should be valid");
+        assert_eq!(
+            program.functions()[1].places().parameter_names(),
+            ["c", "a", "b"]
+        );
+    }
+
+    #[test]
+    fn function_with_generic_params_and_without_located_on_runs_on_host() {
         assert_eq!(places_of_f(&["a"], None), Ok(vec![Place::Host]));
     }
 
     #[test]
-    fn place_parameter_named_host_hides_the_built_in_place() {
+    fn located_on_a_place_named_host_is_a_place_parameter() {
+        assert_eq!(places_of_f(&[], Some(&["host"])), Ok(vec![parameter(0)]));
+    }
+
+    #[test]
+    fn generic_param_named_host_is_a_place_parameter() {
+        assert_eq!(places_of_f(&["host"], Some(&["a"])), Ok(vec![parameter(1)]));
+    }
+
+    #[test]
+    fn generic_param_named_host_without_located_on_is_an_error() {
         assert_eq!(
-            places_of_f(&["host"], Some(&["host"])),
-            Ok(vec![parameter(0)])
+            places_of_f(&["host"], None),
+            Err(ResolveError::DuplicatePlaceParameter("host".to_string()))
         );
     }
 
     #[test]
-    fn place_parameter_names_are_kept() {
-        let function = ast_function_with_places("f", &["a", "b"], Some(&["a"]));
-        let program = resolve_with(function).expect("the program should be valid");
+    fn place_twice_in_generic_params_is_an_error() {
         assert_eq!(
-            program.functions()[1].places().parameter_names(),
-            ["a", "b"]
-        );
-    }
-
-    #[test]
-    fn unknown_place_is_an_error() {
-        assert_eq!(
-            places_of_f(&["a"], Some(&["b"])),
-            Err(ResolveError::UnknownPlace("b".to_string()))
-        );
-    }
-
-    #[test]
-    fn duplicate_place_parameter_is_an_error() {
-        assert_eq!(
-            places_of_f(&["a", "a"], Some(&["a"])),
+            places_of_f(&["a", "a"], None),
             Err(ResolveError::DuplicatePlaceParameter("a".to_string()))
         );
     }
 
     #[test]
-    fn place_listed_twice_is_an_error() {
+    fn place_located_on_twice_is_an_error() {
         assert_eq!(
-            places_of_f(&["a"], Some(&["a", "a"])),
-            Err(ResolveError::DuplicatePlace("a".to_string()))
+            places_of_f(&[], Some(&["a", "a"])),
+            Err(ResolveError::DuplicatePlaceParameter("a".to_string()))
         );
     }
 
     #[test]
-    fn main_can_be_written_on_host() {
-        let main = ast_function_with_places("main", &[], Some(&["host"]));
-        let program = resolve_main(main).expect("the program should be valid");
+    fn place_in_generic_params_and_located_on_is_an_error() {
         assert_eq!(
-            program.function(program.main()).places(),
-            &FunctionPlaces::host()
+            places_of_f(&["a"], Some(&["a"])),
+            Err(ResolveError::DuplicatePlaceParameter("a".to_string()))
         );
     }
 
     #[test]
-    fn main_with_place_parameters_is_an_error() {
-        let main = ast_function_with_places("main", &["a"], Some(&["a"]));
+    fn main_with_generic_params_is_an_error() {
         assert_eq!(
-            resolve_main(main).err(),
-            Some(ResolveError::MainWithPlaceParameters)
+            main_with_places_error(&["a"], None),
+            ResolveError::MainWithPlaceParameters
         );
     }
 
     #[test]
-    fn main_with_place_parameters_is_an_error_even_on_host() {
-        let main = ast_function_with_places("main", &["a"], None);
+    fn main_with_located_on_is_an_error() {
         assert_eq!(
-            resolve_main(main).err(),
-            Some(ResolveError::MainWithPlaceParameters)
+            main_with_places_error(&[], Some(&["a"])),
+            ResolveError::MainWithPlaceParameters
+        );
+    }
+
+    #[test]
+    fn main_located_on_a_place_named_host_is_an_error() {
+        assert_eq!(
+            main_with_places_error(&[], Some(&["host"])),
+            ResolveError::MainWithPlaceParameters
         );
     }
 }

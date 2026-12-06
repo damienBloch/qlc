@@ -1,6 +1,6 @@
-fn work[@a]@a() {}
+fn work@(a)() {}
 
-fn spawner[@a]@a() {
+fn spawner@(a)() {
     let t = thread(work@a);
     join(t);
 }

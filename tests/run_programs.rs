@@ -154,20 +154,26 @@ fn missing_file() {
 }
 
 #[test]
-fn main_written_on_host() {
-    assert_success(&run_program("main_on_host.ql"), "1\n");
-}
-
-#[test]
-fn unknown_place() {
-    assert_error(&run_program("unknown_place.ql"), "unknown place `@b`");
-}
-
-#[test]
 fn main_with_place_parameters() {
     assert_error(
         &run_program("main_with_place_parameters.ql"),
         "the `main` function cannot have place parameters",
+    );
+}
+
+#[test]
+fn main_on_a_place() {
+    assert_error(
+        &run_program("main_on_a_place.ql"),
+        "the `main` function cannot have place parameters",
+    );
+}
+
+#[test]
+fn place_declared_twice() {
+    assert_error(
+        &run_program("place_declared_twice.ql"),
+        "place parameter `@a` is declared more than once",
     );
 }
 
@@ -229,6 +235,19 @@ fn thread_on_a_place_the_function_does_not_run_on() {
         &run_program("thread_on_an_unused_place.ql"),
         "function `work` does not run on place `@b`",
     );
+}
+
+#[test]
+fn thread_on_an_unknown_place() {
+    assert_error(
+        &run_program("thread_on_an_unknown_place.ql"),
+        "unknown place `@host`",
+    );
+}
+
+#[test]
+fn thread_on_a_place_named_host() {
+    assert_success(&run_program("thread_on_a_place_named_host.ql"), "1\n");
 }
 
 #[test]

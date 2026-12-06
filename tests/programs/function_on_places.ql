@@ -1,4 +1,4 @@
-fn hello[@a, @b]@(a, b)() {
+fn hello@(a, b)() {
     print(1);
 }
 

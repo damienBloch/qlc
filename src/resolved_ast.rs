@@ -200,7 +200,8 @@ impl FunctionPlaces {
 /// A place that a function runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Place {
-    /// The built-in place of the computer that runs qlc.
+    /// The place of the computer that runs qlc.
+    /// It is not a place parameter: a place parameter named `host` is a [`Place::Parameter`].
     Host,
     /// A place parameter of the function.
     Parameter(PlaceParameterId),

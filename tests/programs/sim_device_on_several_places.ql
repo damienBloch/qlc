@@ -1,4 +1,4 @@
-fn hello[@a, @b]@(a, b)() {
+fn hello@(a, b)() {
     let d = sim_device();
     delete(d);
 }

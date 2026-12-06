@@ -4,9 +4,10 @@
 //!
 //! ```text
 //! program          = function*
-//! function         = "fn" identifier [ place_parameters ] [ places ] "(" ")" block
-//! place_parameters = "[" place { "," place } "]"
-//! places           = place | "@" "(" identifier { "," identifier } ")"
+//! function         = "fn" identifier [ generic_params ] [ located_on ] "(" ")" block
+//! generic_params   = "[" generic_param { "," generic_param } "]"
+//! generic_param    = place
+//! located_on      = "@" "(" identifier { "," identifier } ")"
 //! place            = "@" identifier
 //! block            = "{" statement* "}"
 //! statement        = print | delete | join | let
@@ -68,13 +69,13 @@ impl<'a> Parser<'a> {
     fn parse_function(&mut self) -> Result<Function, ParseError> {
         self.expect(&Token::Fn)?;
         let name = self.expect_identifier()?;
-        let place_parameters = if self.peek() == Some(&Token::OpenBracket) {
-            self.parse_place_parameters()?
+        let generic_params = if self.peek() == Some(&Token::OpenBracket) {
+            self.parse_generic_params()?
         } else {
             vec![]
         };
-        let places = if self.peek() == Some(&Token::At) {
-            Some(self.parse_places()?)
+        let located_on = if self.peek() == Some(&Token::At) {
+            Some(self.parse_located_on()?)
         } else {
             None
         };
@@ -83,31 +84,28 @@ impl<'a> Parser<'a> {
         let body = self.parse_block()?;
         Ok(Function {
             name,
-            place_parameters,
-            places,
+            generic_params,
+            located_on,
             body,
         })
     }
 
-    /// Parses `[@a, @b]` and returns the names of the places.
-    fn parse_place_parameters(&mut self) -> Result<Vec<String>, ParseError> {
+    /// Parses the generic parameters of a function, such as `[@a, @b]`,
+    /// and returns the names of the places.
+    fn parse_generic_params(&mut self) -> Result<Vec<String>, ParseError> {
         self.expect(&Token::OpenBracket)?;
         let names = self.parse_comma_separated(Self::parse_place)?;
         self.expect(&Token::CloseBracket)?;
         Ok(names)
     }
 
-    /// Parses `@a` or `@(a, b)` and returns the names of the places.
-    fn parse_places(&mut self) -> Result<Vec<String>, ParseError> {
+    /// Parses the places a function is located on, such as `@(a, b)`, and returns their names.
+    fn parse_located_on(&mut self) -> Result<Vec<String>, ParseError> {
         self.expect(&Token::At)?;
-        if self.peek() == Some(&Token::OpenParen) {
-            self.expect(&Token::OpenParen)?;
-            let names = self.parse_comma_separated(Self::expect_identifier)?;
-            self.expect(&Token::CloseParen)?;
-            Ok(names)
-        } else {
-            Ok(vec![self.expect_identifier()?])
-        }
+        self.expect(&Token::OpenParen)?;
+        let names = self.parse_comma_separated(Self::expect_identifier)?;
+        self.expect(&Token::CloseParen)?;
+        Ok(names)
     }
 
     /// Parses `@a` and returns the name of the place.
@@ -260,14 +258,14 @@ mod tests {
     fn function(name: &str, body: Vec<Statement>) -> Function {
         Function {
             name: name.to_string(),
-            place_parameters: vec![],
-            places: None,
+            generic_params: vec![],
+            located_on: None,
             body,
         }
     }
 
     /// Parses `source`, which has one function with an empty body,
-    /// and returns its place parameters and its places.
+    /// and returns its generic parameters and the places it is located on.
     fn parse_header_places(source: &str) -> Result<(Vec<String>, Option<Vec<String>>), ParseError> {
         let mut program = parse_source(source)?;
         assert_eq!(
@@ -276,7 +274,7 @@ mod tests {
             "test source should have one function"
         );
         let function = program.functions.remove(0);
-        Ok((function.place_parameters, function.places))
+        Ok((function.generic_params, function.located_on))
     }
 
     /// Converts names to `String`s.
@@ -370,7 +368,7 @@ mod tests {
     }
 
     #[test]
-    fn place_parameters() {
+    fn generic_params() {
         assert_eq!(
             parse_header_places("fn f[@a, @b]() {}"),
             Ok((names(&["a", "b"]), None))
@@ -378,10 +376,13 @@ mod tests {
     }
 
     #[test]
-    fn one_place() {
+    fn located_on_without_parentheses_is_an_error() {
         assert_eq!(
-            parse_header_places("fn f@a() {}"),
-            Ok((vec![], Some(names(&["a"]))))
+            parse_source("fn f@a() {}"),
+            Err(ParseError::UnexpectedToken {
+                expected: "`(`".to_string(),
+                found: Token::Identifier("a".to_string()),
+            })
         );
     }
 
@@ -402,15 +403,15 @@ mod tests {
     }
 
     #[test]
-    fn place_parameters_and_places() {
+    fn generic_params_and_located_on() {
         assert_eq!(
-            parse_header_places("fn f[@a, @b]@(b, a)() {}"),
-            Ok((names(&["a", "b"]), Some(names(&["b", "a"]))))
+            parse_header_places("fn f[@c]@(a, b)() {}"),
+            Ok((names(&["c"]), Some(names(&["a", "b"]))))
         );
     }
 
     #[test]
-    fn empty_place_parameters_are_an_error() {
+    fn empty_generic_params_are_an_error() {
         assert_eq!(
             parse_source("fn f[]() {}"),
             Err(ParseError::UnexpectedToken {
@@ -421,7 +422,7 @@ mod tests {
     }
 
     #[test]
-    fn place_parameter_without_at_is_an_error() {
+    fn generic_param_without_at_is_an_error() {
         assert_eq!(
             parse_source("fn f[a]() {}"),
             Err(ParseError::UnexpectedToken {
@@ -443,9 +444,9 @@ mod tests {
     }
 
     #[test]
-    fn places_before_place_parameters_are_an_error() {
+    fn located_on_before_generic_params_is_an_error() {
         assert_eq!(
-            parse_source("fn f@a[@a]() {}"),
+            parse_source("fn f@(a)[@b]() {}"),
             Err(ParseError::UnexpectedToken {
                 expected: "`(`".to_string(),
                 found: Token::OpenBracket,

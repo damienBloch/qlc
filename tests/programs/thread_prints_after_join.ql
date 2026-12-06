@@ -1,4 +1,4 @@
-fn work[@a]@a() {
+fn work@(a)() {
     print(1);
 }
 

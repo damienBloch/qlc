@@ -1,4 +1,4 @@
-fn work[@a]@a() {
+fn work@(a)() {
     let d = sim_device();
     print(7);
     delete(d);
