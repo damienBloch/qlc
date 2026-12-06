@@ -53,7 +53,7 @@ struct_decl   = "struct" ident [ generic_params ] [ located_decl ]
 call          = expr [ generic_args ] [ located ] "(" [ args ] ")"
 narrow_block  = located block
 device_op     = place "." ident "(" [ args ] ")"
-projection    = "part" ident "of" expr
+projection    = expr ".@" ident
 ```
 
 - `@{a, b}` is a set: the same thing at every listed place.
@@ -120,7 +120,7 @@ struct Pair[T]@(p, q) {
 - For any type, `knows(T)` is the intersection of the places of its leaves and
   `spans(T)` is their union. A value can be computed with or branched on only
   by places in `knows`.
-- `part p of S@(...)` on a located struct is its projection: the struct
+- `S@(...).@p` on a located struct is its projection: the struct
   restricted to the fields known on `p` (section 9).
 
 ## 5. Functions
@@ -280,7 +280,7 @@ place:
   (section 4).
 - The other places rest during a narrowing block (section 8, rule 10).
 
-For example, with `p = q` the type of `part p of f` computed from the header
+For example, with `p = q` the type of `f.@p` computed from the header
 of `f` would be wrong.
 
 Distinctness is about roles. Two distinct places can still be played by the
@@ -308,6 +308,52 @@ interface Counter: Branch {
   its interface.
 - Capabilities are interfaces (`Branch`, `Arith`). Run-time control flow
   requires `Branch` on every place that acts inside it.
+
+### 6.3 Supported types
+
+A device does not support every type. `Support[T]` is a device interface: a
+place that satisfies it can hold values of type `T`.
+
+**Implicit requirements.** A requirement is implicit only when the item's own
+header already states it. The header of a function is its signature. The
+header of a struct includes its fields.
+
+- A type `T` placed on `p` in the header requires `p: Support[T]`.
+  `T@{p, q}` requires it of `p` and of `q`.
+- A located type `S@(...)` in the header requires `p: Support[S@(...).@p]` for
+  each of its places `p`.
+
+```
+fn f@(p)(x: Float) -> Int                     // p: Support[Float], p: Support[Int]
+fn h@(p, q)(s: Shot@(p, q))                   // p: Support[Shot@(p, q).@p], same for q
+
+struct Shot@(seq, det) {
+  tries:  Int@seq,                            // seq: Support[Int]
+  counts: Float@det,                          // det: Support[Float]
+}
+```
+
+**Explicit requirements.** A type that is used only in a function body is not
+in the header. It needs a written bound:
+
+```
+fn g@(p: Support[Float])(n: Int) -> Int {
+  let y = 1.5;
+  ...
+}
+```
+
+**Structs.** `Support` of a struct follows from its fields. Nothing is
+declared for it.
+
+- A place satisfies `Support[S@(...).@p]` if it supports every field of `S`
+  that is known on `p`.
+- A place satisfies `Support[P]` for a place-free struct `P` if it supports
+  every field of `P`.
+- For a type parameter, the requirement stays symbolic. In `Pair[T]@(p, q)`,
+  the field `left: T@p` requires `p: Support[T]`, which each use checks.
+
+A use checks these requirements with the other bounds (section 8, rule 9).
 
 ## 7. Links and crossings
 
@@ -361,22 +407,23 @@ crossing that starts or ends on it, or a call to a function that runs on it.
 ## 9. Projection
 
 ```
-part det of shot           // named function; det is a place of its header
+shot.@det              // named function; det is a place of its header
 let f = shot@(a, c);
-part a of f                // binding
-part a of ping@(a, b)      // after the places are given
+f.@a                   // binding
+ping@(a, b).@a         // after the places are given
 ```
 
-- `part p of f` is the part of `f` that runs on `p`. `p` must be one of the
+- `f.@p` is the part of `f` that runs on `p`. `p` must be one of the
   places `f` runs on.
-- The spelling `part p of f` is **(open)**. Projection is rare, so it has its
-  own construct and does not use `@`.
+- The spelling `.@` is **(open)**. It reads as the selection of the part
+  named by a place. It cannot be confused with `f@p`, which gives the place
+  that `f` is located on.
 - A distributed function value carries one compiled part per place, so
   projection of a binding is a field selection and works for functions chosen
   at run time. Projection itself happens at compilation.
 - Type of a part, for
   `fn shot@(seq: Pulser, det: Counter)(max: Int) -> Shot@(seq, det)`:
-  `part det of shot : fn@det(max: Int) -> part det of Shot@(seq, det)`.
+  `shot.@det : fn@det(max: Int) -> Shot@(seq, det).@det`.
   - Shared parameters stay, known on `det` only.
   - Parameters known only elsewhere disappear.
   - The result is restricted to `det` (section 4).
@@ -403,14 +450,14 @@ For such a library, the language provides so far:
 fn parts[@a: Pulser, @c: Counter](
   f: fn@(a, c)(Link@(c, a), Int) -> Shot@(a, c),
 ) {
-  let pa = part a of f;
-  let pc = part c of f;
+  let pa = f.@a;
+  let pc = f.@c;
 }
 ```
 
 - The device type of a place parameter restricts the parts that a function
   accepts. A function that takes a part on `@p: Counter` rejects
-  `part a of f` above, because `a` is not known to be a `Counter`.
+  `f.@a` above, because `a` is not known to be a `Counter`.
 
 On the host, places appear only in generic lists, in types, and in projections.
 
@@ -503,7 +550,7 @@ shared because the condition is shared and the crossing has a fixed latency.
    value comes from; how a link parameter appears in the type of a part;
    whether there is at most one link per ordered pair of places; latency as a
    constant of the link type.
-3. **Projection spelling.** `part p of f` is a proposal. The same form is used
+3. **Projection spelling.** `f.@p` is a proposal. The same form is used
    for the projection of a struct type.
 4. **Roles at the outermost host call.** A host function with no place
    parameters can pass a place-generic function such as `shot` to a
@@ -549,6 +596,9 @@ shared because the condition is shared and the crossing has a fixed latency.
     without it keep their meaning.
 15. **Unused place parameters.** Whether a place of `[...]` that no field or
     parameter type mentions is an error.
+16. **Types that every device supports.** Whether some types, such as `Bool`
+    on a place that satisfies `Branch`, never create a `Support` requirement.
+    Section 6.3 assumes none.
 
 ## 14. Rejected alternatives
 
