@@ -57,7 +57,7 @@ section of `places.md`.
 16. **Types that every device supports.** Whether some types, such as `Bool`
     on a place that satisfies `Branch`, never create a `Support` requirement.
     Section 6.3 assumes none.
-17. **Inference of the places of a call.** Three consequences of section 5.4
+17. **Inference of the places of a call.** Two consequences of section 5.4
     disagree with other sections:
     - A call from a host function to a host function is the inferred case,
       with `σ(host) = host`. So `host` is a place argument, which item 10
@@ -66,10 +66,6 @@ section of `places.md`.
       colon, such as `fn work@(a)()`. Section 8 says that host code cannot
       call a device function. Either check 3 decides alone, or a separate
       rule stays.
-    - `g()` in a context of several places is rejected. Section 8 lets each
-      place run its own instance of a function that runs on one place, when
-      the arguments are shared on these places. With no arguments, the two
-      rules disagree.
 18. **Annotated `let`.** An annotation may shrink `K(x)` (section 8). But a
     type with no place means the whole context (section 5.3, default 1). The
     two disagree for `let n: Int = e` when `e` is known on fewer places than
@@ -78,3 +74,27 @@ section of `places.md`.
     `Shot@(seq, det)`, so rules 2, 8 and 9 of section 8 do not cover it. What
     a read of such a value gives in a context that lacks one of its places is
     not specified.
+20. **Same result in a shared call.** Section 5.4 assumes that the copies of a
+    shareable function give the same result. This needs two rules that are
+    not specified:
+    - An operation whose result can differ between two places takes a value
+      of kind Resource.
+    - No value of kind Resource is created from nothing.
+
+    The device operations of section 6.2 do not follow the first rule. So
+    `atom` of section 12 is shareable as written, and two places that run it
+    can count different values.
+21. **Largest set in a call.** Rule Set of section 5.4 gives every place of
+    the context that knows the arguments. So a call with only literals, or
+    with no argument, acts on the whole context. In a branch on a condition
+    that some place does not know, rule 10 then rejects the call. An operator
+    at the same position is accepted. The alternative is that a set of
+    several places is always written, as `bright@{a, b}(5)`.
+22. **Places from the result.** Section 5.4 reads only the written places and
+    the arguments. So a place that appears only in the result type is always
+    written, such as the receiver `t` of `send` (section 7). The expected
+    type of the call could give it, as in `have = send(ok)`.
+23. **Function values as arguments.** A function type has the places where
+    the function runs and the places where its value is known (section 5.2).
+    Section 5.4 takes a clue from the first only. The clue and the check for
+    the second are not specified.

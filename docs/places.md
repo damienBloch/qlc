@@ -21,6 +21,7 @@ that were rejected.
 | Device interface | An interface that place types satisfy. | 6.2 |
 | Located | A value is located on the places where it has a part. A function is located on the places it runs on. | 3, 5.1 |
 | Context | The places that run a piece of code. | 5.3 |
+| Shared call | A call where several places each run their own copy of a function. | 5.4 |
 | Part | The code of a function on one of its places. | 9 |
 
 Two syntactic families never mix:
@@ -51,7 +52,7 @@ fn_decl       = "fn" ident [ generic_params ] [ located_decl ]
                 "(" [ params ] ")" [ "->" type ] ( block | ";" )
 struct_decl   = "struct" ident [ generic_params ] [ located_decl ]
                 "{" [ fields ] "}"
-call          = expr [ generic_args ] [ located ] "(" [ args ] ")"
+call          = expr [ generic_args ] [ shared | located ] "(" [ args ] ")"
 narrow_block  = located block
 device_op     = place "." ident "(" [ args ] ")"
 projection    = expr ".@" ident
@@ -178,67 +179,133 @@ because their order matters.
 ```
 shot@(a, c)(5)        // shot running on a and c
 atom@det(20us)        // atom running on det
-bright(n)             // the place is inferred from n
+bright(n)             // the places are inferred from n
+bright@{a, b}(n)      // one copy of bright on a, one copy on b
 ```
 
-A call gives a place of the caller to each place the callee runs on.
+A call gives places of the caller to each place the callee runs on. This
+assignment is `σ`. A call is handled in two steps:
 
-- The callee is `g@(q1: T1, ..., qn: Tn)`. A `Ti` can be absent.
+1. **Inference** gives `σ` and the type of the call. It reads only the written
+   places and the arguments, never the use of the result (open point 22).
+2. **Checks** accept or reject `σ`. They never choose it.
+
+**Notation.**
+
+- The callee is `g@(q1: T1, ..., qn: Tn)(x1: A1, ..., xk: Ak) -> R`.
 - `C` is the context of the call.
-- `σ` is the map from each `qi` to its place of the caller.
+- `K(e)` is the set of places of `C` that know `e` (section 8).
+- `σ(qi)` is a set of places. It has one place, except in a shared call.
+  `σ(P)` is the union of `σ(p)` for `p` in `P`.
+- After the defaults of section 5.3, each type of the signature has one of
+  two forms:
+  - `B@P`: a leaf type or a place-free struct `B`, known on the places `P`.
+  - `N@(p1, ..., pj)`: a located struct `N`, on these places by position. A
+    function type `fn@(p1, ..., pj)(...)` counts as this form. The places
+    where a function value is known give nothing yet **(open)**
+    (open point 23).
 
-**Choice of `σ`.**
+**Shared calls.** `g` is *shareable* if it runs on one place and each type of
+its signature is `B@{q1}` with `B` of kind Data (`specification.md`). In a
+*shared* call, `σ(q1)` has several places. Each of them runs its own copy of
+`g`, in which `q1` is that place. The copies get the same arguments, so the
+result is a shared value. This relies on rules that are **(open)**
+(open point 20).
 
-| Call | Condition | `σ` |
+**Step 1: inference.** The arguments give clues. The written places and the
+clues give `σ`. Then `σ` gives the type of the call.
+
+*Clues.* Each argument `e` gives a constraint on `σ`. It depends on the type
+of its parameter:
+
+| Clue | Parameter type | Constraint |
 |---|---|---|
-| `g@(p1, ..., pn)(args)` | the list has `n` places | `σ(qi) = pi` |
-| `g(args)` | `n = 1` and `C = {p}` | `σ(q1) = p` |
-| `g(args)` | the arguments determine every place | given by the arguments; not specified formally yet |
+| Known | `B@P` | `σ(P) ⊆ K(e)`: the places given to `P` know the argument |
+| Position | `N@(p1, ..., pj)`, and `e` has type `N@(a1, ..., aj)` | `σ(pl) = {al}`: the places match by position |
 
-- In `bright(n)`, the place is where `n` is known.
-- In any other case the places are written. In `atom@det(20us)` the literal
-  is known on the whole context, so it does not determine the place.
-- A context is a set and `@(...)` is ordered. So the context gives no order
-  when `n > 1`.
-- The context only gives a place argument. It never chooses which function
-  `g` is (section 11).
-- A place of `[...]` is inferred when the type of a parameter mentions it.
+A located type nested in a parameter type also gives a Position clue.
 
-**Checks.** They apply to `σ` after inference, for every form.
+*Assignment.* For each `qi`, the first rule that applies gives `σ(qi)`. If no
+rule applies, the call is rejected and its places must be written.
 
-1. `σ(qi) ∈ C` for each `i`.
-2. `σ(qi) ≠ σ(qj)` for `i ≠ j`.
-3. `σ(qi)` satisfies `qi: Ti` for each `i`. Only the declaration of `σ(qi)` in
-   the header of the caller is used. A `qi` with no colon accepts any place.
-   A place with no colon is accepted only by a `qi` with no colon.
+| Rule | Applies when | `σ(qi)` |
+|---|---|---|
+| Written | the call is `g@(p1, ..., pn)(...)` | `{pi}` |
+| Written set | the call is `g@{p1, ..., pj}(...)` and `n = 1` | `{p1, ..., pj}` |
+| Position | a Position clue is `σ(qi) = {a}` | `{a}` |
+| One place | `n > 1`, and a Known clue has `P = {qi}` and `K(e) = {a}` | `{a}` |
+| Set | `n = 1` | the places of `C` that are in `K(e)` for every Known clue |
 
-The places of `C` that are not a `σ(qi)` rest during the call.
+- `g@(...)` must list exactly `n` places, and `g@{...}` needs `n = 1`.
+- Rule Set gives `C` when the call has no argument. A literal is known on the
+  whole context, so it does not make the set smaller (open point 21).
+- There is no search. If two clues disagree, check 5 rejects the call.
+- The context never chooses which function `g` is (section 11).
+- A place of `[...]` (section 6.1) gets one place. It is written at the call,
+  or a Position clue gives it.
 
-The body of `g` is checked once, under what its header states: the context is
-`{q1, ..., qn}`, the places are pairwise different, and each `qi` has `Ti`.
-Checks 1 to 3 establish this at each call. So a call never checks the body of
-`g` again.
+*Type of the call.* It is `R` with its places replaced through `σ`. `B@P`
+becomes `B@σ(P)`, so `K` of the call is `σ(P)`. `N@(p1, ..., pj)` becomes
+`N@(a1, ..., aj)`, where `σ(pl) = {al}`. The places that `σ` gives act during
+the call. The other places of `C` rest.
 
-A binding `let f = g@(p1, ..., pn);` fixes `σ`. Checks 2 and 3 run at the
-binding. Check 1 runs at each call of `f`, because the context of a call can
-be narrower than the context of the binding.
+**Step 2: checks.** They apply to the `σ` of step 1, for every form of call.
+
+1. Each `σ(qi)` is a non-empty subset of `C`.
+2. The sets `σ(q1)`, ..., `σ(qn)` are pairwise disjoint.
+3. Each place `p` of `σ(qi)` satisfies `qi: Ti`. Only the declaration of `p`
+   in the header of the caller is used. A `qi` with no colon accepts any
+   place. A place with no colon is accepted only by a `qi` with no colon.
+4. `σ(q1)` has one place, or `g` is shareable.
+5. Every clue holds for `σ`.
+
+In a shared call, the places of `σ(q1)` can have different place types when
+`T1` is an interface.
+
+**Body and bindings.**
+
+- The body of `g` is checked once, under what its header states: the context
+  is `{q1, ..., qn}`, the places are pairwise different, and each `qi` has
+  `Ti`. Checks 1 to 3 establish this at each call, and for each copy of a
+  shared call. So a call never checks the body of `g` again.
+- A binding `let f = g@(p1, ..., pn);` fixes `σ`. Checks 2 and 3 run at the
+  binding. Checks 1 and 5 run at each call of `f`, because the context of a
+  call can be narrower than the context of the binding.
+
+**Examples.** Each comment names the rule that gives `σ`, or the check that
+rejects the call.
 
 ```
 fn g@(q)() { ... }
 fn h@(q, r)() { ... }
+fn bright@(q)(n: Int) -> Bool { ... }                  // shareable
+fn make@(q)() -> SimDevice { ... }                     // not shareable
+fn pair@(q, r)(x: Int@q, y: Int@r) -> Int@q { ... }
+fn show@(q, r)(s: Shot@(q, r)) { ... }
 
-fn f@(a, b)() {
-  g();             // rejected: the context has two places
-  g@b();           // accepted: a rests
-  @a { g(); }      // accepted: σ(q) = a
-  @a { g@b(); }    // rejected by check 1
-  h();             // rejected: h runs on two places
-  h@(b, a)();      // accepted
-  h@(a, a)();      // rejected by check 2
+// n is Int@{a, b}
+fn f@(a, b)(xa: Int@a, xb: Int@b, n: Int, s: Shot@(b, a)) {
+  // callee with one place
+  bright(xa);             // Set: σ(q) = {a}, result Bool@a
+  bright(n);              // Set: shared, σ(q) = {a, b}, result Bool@{a, b}
+  g();                    // Set: shared, σ(q) = {a, b}
+  g@b();                  // Written: a rests
+  @a { g@b(); }           // rejected by check 1
+  bright@{a, b}(xa);      // rejected by check 5: b does not know xa
+  delete(make());         // rejected by check 4: SimDevice is of kind Resource
+  @a { delete(make()); }  // Set: σ(q) = {a}
+
+  // callee with several places
+  pair(xa, xb);           // One place: σ(q) = {a}, σ(r) = {b}
+  show(s);                // Position: σ(q) = {b}, σ(r) = {a}
+  h();                    // rejected: no rule gives q or r
+  h@(b, a)();             // Written
+  h@(a, a)();             // rejected by check 2
+  pair@(a, b)(xb, xa);    // rejected by check 5: a does not know xb
 }
 ```
 
-Three consequences of these rules are **(open)** (open point 17).
+Two consequences of these rules are **(open)** (open point 17).
 
 ## 6. Generic parameters
 
@@ -438,7 +505,7 @@ fn send[T]@(s: Send[T], t: Receive[T])(x: T@s) -> T@{s, t};
 | 3 | Field access `s.f` | `K` = the places of the field that are in `C`; empty is an error |
 | 4 | Built-in operator | `K` = intersection of the operands' `K`; empty is an error. Each place computes its own copy. |
 | 5 | Device op `@d.op(args)` | `d ∈ C`; `d ∈ K(arg)` for each argument; result `K = {d}` |
-| 6 | Call `g@(...)(args)` | the checks of section 5.4 hold, with the places of `[...]` included in checks 2 and 3; each argument is known wherever its parameter requires; the bounds of `g` hold |
+| 6 | Call `g@(...)(args)` | the checks of section 5.4 hold, with the places of `[...]` included in checks 2 and 3; the bounds of `g` hold |
 | 7 | Call of a function with a back-end body | as rule 6; the result has the `K` that the signature declares, which can be larger than the `K` of the arguments |
 | 8 | `let x = e` | `K(x) = K(e)` |
 | 9 | Assignment `x = e` | `K(e) ⊇ K(x)` |
@@ -481,11 +548,10 @@ copied can fail.
 - Device code cannot call a host function.
 - Host code cannot call a device function **(open)**. It can only take its
   parts (section 9) and pass them to library code (section 10).
-- In a call with no `@` to a function that runs on one place (section 5.4),
-  if the arguments are shared on a set `S`, each place in `S` runs its own
-  instance and the result is known on `S` **(open)**.
+- A shareable function can be called on several places of the context. Each
+  place runs its own copy. This is a shared call (section 5.4).
 
-Open point 17 describes both.
+Open point 17 describes the second rule.
 
 ## 9. Projection
 
