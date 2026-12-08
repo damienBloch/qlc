@@ -75,15 +75,15 @@ section of `places.md`.
     a read of such a value gives in a context that lacks one of its places is
     not specified.
 20. **Same result in a shared call.** Section 5.4 assumes that the copies of a
-    shareable function give the same result. This needs two rules that are
+    shared call give the same result. This needs two rules that are
     not specified:
     - An operation whose result can differ between two places takes a value
       of kind Resource.
     - No value of kind Resource is created from nothing.
 
     The device operations of section 6.2 do not follow the first rule. So
-    `atom` of section 12 is shareable as written, and two places that run it
-    can count different values.
+    `atom` of section 12 can be called on two places as written, and they can
+    count different values.
 21. **Largest set in a call.** Rule Set of section 5.4 gives every place of
     the context that knows the arguments. So a call with only literals, or
     with no argument, acts on the whole context. In a branch on a condition

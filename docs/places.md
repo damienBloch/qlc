@@ -82,6 +82,10 @@ projection    = expr ".@" ident
 - A shared value coerces to any non-empty subset of its places. Nothing coerces
   to a larger set (section 7).
 - A type takes at most one `@`. `Shot@(a, b)@c` is an error.
+- A value of kind Resource (`specification.md`) is never shared. It is
+  local, or it is a field of a distributed value. So in a type `B@P` with
+  `B` of kind Resource, `P` has one place.
+- A place-free struct with a field of kind Resource is of kind Resource.
 
 ## 4. Structs
 
@@ -210,11 +214,10 @@ A call is handled in two steps:
     where a function value is known are not used yet **(open)**
     (open point 23).
 
-**Shared calls.** `g` is *shareable* if it runs on one place and each type of
-its signature is `B@{q1}` with `B` of kind Data (`specification.md`). A call
-with several placements is a *shared* call. Its copies get the same
-arguments, so the result is a shared value. This relies on rules that are
-**(open)** (open point 20).
+**Shared calls.** A call with several placements is a *shared* call. Its
+copies get the same arguments, so the result is a shared value. This relies
+on rules that are **(open)** (open point 20). A value of kind Resource is
+never shared (section 3). So a shared call cannot take or return one.
 
 **Step 1: inference.** The first rule that applies gives the placements:
 
@@ -253,7 +256,10 @@ The type of the call is `R` with its places replaced through the placements:
 - `B@P` becomes `B` known on the places `σ(p)`, for each `p` in `P` and each
   placement `σ`. These places are `K` of the call.
 - `N@(p1, ..., pj)` becomes `N@(σ(p1), ..., σ(pj))`. Such a call has one
-  placement, because a shareable function has no such result.
+  placement (check 5).
+
+The type of the call must be a valid type. So a shared call whose result is
+of kind Resource is rejected (section 3).
 
 The places that the placements give act during the call. The other places of
 `C` rest.
@@ -269,7 +275,8 @@ to the call.
 4. Each argument `e` fits the type of its parameter:
    - for `B@P`, the place `σ(p)` knows `e`, for each `p` in `P`;
    - for `N@(p1, ..., pj)`, the type of `e` is `N@(σ(p1), ..., σ(pj))`.
-5. The call has one placement, or `g` is shareable.
+5. A call with several placements has a result of the form `B@P`, or no
+   result. The copies of a located result would be different values.
 
 Check 3 applies to each placement separately. So the copies of a shared call
 can run on places of different place types when `T1` is an interface.
@@ -290,8 +297,9 @@ check that rejects the call.
 ```
 fn g@(q)() { ... }
 fn h@(q, r)() { ... }
-fn bright@(q)(n: Int) -> Bool { ... }                  // shareable
-fn make@(q)() -> SimDevice { ... }                     // not shareable
+fn bright@(q)(n: Int) -> Bool { ... }
+fn make@(q)() -> SimDevice { ... }                     // returns a Resource
+fn take@(q)(d: SimDevice) { ... }                      // takes a Resource
 fn pair@(q, r)(x: Int@q, y: Int@r) -> Int@q { ... }
 fn show@(q, r)(s: Shot@(q, r)) { ... }
 
@@ -304,8 +312,8 @@ fn f@(a, b)(xa: Int@a, xb: Int@b, n: Int, s: Shot@(b, a)) {
   g@b();                  // Written: one copy on b, a rests
   @a { g@b(); }           // rejected by check 1
   bright@{a, b}(xa);      // rejected by check 4: b does not know xa
-  delete(make());         // rejected by check 5: SimDevice is of kind Resource
-  @a { delete(make()); }  // Set: one copy on a
+  delete(make());         // rejected: the result would be a shared Resource
+  @a { take(make()); }    // Set: one copy of each on a
 
   // callee with several places
   pair(xa, xb);           // Arguments, by one place: σ(q) = a, σ(r) = b
@@ -540,7 +548,8 @@ distributed value is **(open)** (open point 19).
   `K(e) ⊆ C`. So a narrowing block cannot assign a variable that more places
   know, and the copies of a shared value stay identical.
 - A built-in statement that every place of `C` runs requires `K(e) = C`.
-- A value that cannot be copied requires `|K(e)| = 1`.
+- A value of kind Resource is never shared (section 3). So it requires
+  `|K(e)| = 1`.
 
 `specification.md` gives these statements and these values. In its language
 every expression has `K = C`, so only the check on values that cannot be
@@ -560,8 +569,9 @@ copied can fail.
 - Device code cannot call a host function.
 - Host code cannot call a device function **(open)**. It can only take its
   parts (section 9) and pass them to library code (section 10).
-- A shareable function can be called on several places of the context. Each
-  place runs its own copy. This is a shared call (section 5.4).
+- A function that runs on one place can be called on several places of the
+  context. Each place runs its own copy. This is a shared call
+  (section 5.4).
 
 Open point 17 describes the second rule.
 
