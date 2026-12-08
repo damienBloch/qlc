@@ -183,20 +183,23 @@ bright(n)             // the places are inferred from n
 bright@{a, b}(n)      // one copy of bright on a, one copy on b
 ```
 
-A call gives places of the caller to each place the callee runs on. This
-assignment is `σ`. A call is handled in two steps:
+A call runs one or more *copies* of the callee. A copy gives one place of the
+caller to each place the callee runs on. Most calls have one copy. A shared
+call has several copies, and each copy runs on its own place.
 
-1. **Inference** gives `σ` and the type of the call. It reads only the written
-   places and the arguments, never the use of the result (open point 22).
-2. **Checks** accept or reject `σ`. They never choose it.
+A call is handled in two steps:
+
+1. **Inference** gives the copies and the type of the call. It reads only the
+   written places and the arguments, never the use of the result
+   (open point 22).
+2. **Checks** accept or reject the copies. They never choose them.
 
 **Notation.**
 
 - The callee is `g@(q1: T1, ..., qn: Tn)(x1: A1, ..., xk: Ak) -> R`.
 - `C` is the context of the call.
 - `K(e)` is the set of places of `C` that know `e` (section 8).
-- `σ(qi)` is a set of places. It has one place, except in a shared call.
-  `σ(P)` is the union of `σ(p)` for `p` in `P`.
+- A copy `σ` gives one place `σ(qi)` to each `qi`.
 - After the defaults of section 5.3, each type of the signature has one of
   two forms:
   - `B@P`: a leaf type or a place-free struct `B`, known on the places `P`.
@@ -206,74 +209,82 @@ assignment is `σ`. A call is handled in two steps:
     (open point 23).
 
 **Shared calls.** `g` is *shareable* if it runs on one place and each type of
-its signature is `B@{q1}` with `B` of kind Data (`specification.md`). In a
-*shared* call, `σ(q1)` has several places. Each of them runs its own copy of
-`g`, in which `q1` is that place. The copies get the same arguments, so the
-result is a shared value. This relies on rules that are **(open)**
+its signature is `B@{q1}` with `B` of kind Data (`specification.md`). A call
+with several copies is a *shared* call. The copies get the same arguments, so
+the result is a shared value. This relies on rules that are **(open)**
 (open point 20).
 
 **Step 1: inference.** The arguments give clues. The written places and the
-clues give `σ`. Then `σ` gives the type of the call.
+clues give the copies. Then the copies give the type of the call.
 
-*Clues.* Each argument `e` gives a constraint on `σ`. It depends on the type
-of its parameter:
+*Clues.* Each argument `e` gives a constraint on a copy `σ`. It depends on the
+type of its parameter:
 
 | Clue | Parameter type | Constraint |
 |---|---|---|
-| Known | `B@P` | `σ(P) ⊆ K(e)`: the places given to `P` know the argument |
-| Position | `N@(p1, ..., pj)`, and `e` has type `N@(a1, ..., aj)` | `σ(pl) = {al}`: the places match by position |
+| Known | `B@P` | `σ(p) ∈ K(e)` for each `p` in `P`: the places given to `P` know the argument |
+| Position | `N@(p1, ..., pj)`, and `e` has type `N@(a1, ..., aj)` | `σ(pl) = al` for each `l`: the places match by position |
 
 A located type nested in a parameter type also gives a Position clue.
 
-*Assignment.* For each `qi`, the first rule that applies gives `σ(qi)`. If no
-rule applies, the call is rejected and its places must be written.
+*Copies.* The rules depend on the form of the call:
 
-| Rule | Applies when | `σ(qi)` |
+| Rule | Applies when | Gives |
 |---|---|---|
-| Written | the call is `g@(p1, ..., pn)(...)` | `{pi}` |
-| Written set | the call is `g@{p1, ..., pj}(...)` and `n = 1` | `{p1, ..., pj}` |
-| Position | a Position clue is `σ(qi) = {a}` | `{a}` |
-| One place | `n > 1`, and a Known clue has `P = {qi}` and `K(e) = {a}` | `{a}` |
-| Set | `n = 1` | the places of `C` that are in `K(e)` for every Known clue |
+| Written | the call is `g@(p1, ..., pn)(...)` | one copy, with `σ(qi) = pi` |
+| Written set | the call is `g@{p1, ..., pj}(...)` and `n = 1` | one copy for each `pl`, with `σ(q1) = pl` |
+| Set | the call writes no place and `n = 1` | one copy for each place `p` of `C` such that every clue holds with `σ(q1) = p` |
+| Position | the call writes no place and `n > 1`; a Position clue is `σ(qi) = a` | `σ(qi) = a` |
+| One place | the call writes no place and `n > 1`; a Known clue has `P = {qi}` and `K(e) = {a}` | `σ(qi) = a` |
 
 - `g@(...)` must list exactly `n` places, and `g@{...}` needs `n = 1`.
-- Rule Set gives `C` when the call has no argument. A literal is known on the
-  whole context, so it does not make the set smaller (open point 21).
-- There is no search. If two clues disagree, check 5 rejects the call.
+- A call with `n > 1` has one copy. If no rule gives a `σ(qi)`, the call is
+  rejected and its places must be written.
+- If rule Set gives no copy, the call is rejected.
+- With no argument, rule Set gives one copy for each place of `C`. A literal
+  is known on the whole context, so it does not remove a copy
+  (open point 21).
+- There is no search. If two clues disagree, check 4 rejects the call.
 - The context never chooses which function `g` is (section 11).
-- A place of `[...]` (section 6.1) gets one place. It is written at the call,
-  or a Position clue gives it.
+- A place of `[...]` (section 6.1) gets the same place in every copy. It is
+  written at the call, or a Position clue gives it.
 
-*Type of the call.* It is `R` with its places replaced through `σ`. `B@P`
-becomes `B@σ(P)`, so `K` of the call is `σ(P)`. `N@(p1, ..., pj)` becomes
-`N@(a1, ..., aj)`, where `σ(pl) = {al}`. The places that `σ` gives act during
-the call. The other places of `C` rest.
+*Type of the call.* It is `R` with its places replaced through the copies.
 
-**Step 2: checks.** They apply to the `σ` of step 1, for every form of call.
+- `B@P` becomes `B` known on the places `σ(p)`, for each `p` in `P` and each
+  copy `σ`. These places are `K` of the call.
+- `N@(p1, ..., pj)` becomes `N@(σ(p1), ..., σ(pj))`. Such a call has one copy,
+  because a shareable function has no such result.
 
-1. Each `σ(qi)` is a non-empty subset of `C`.
-2. The sets `σ(q1)`, ..., `σ(qn)` are pairwise disjoint.
-3. Each place `p` of `σ(qi)` satisfies `qi: Ti`. Only the declaration of `p`
-   in the header of the caller is used. A `qi` with no colon accepts any
-   place. A place with no colon is accepted only by a `qi` with no colon.
-4. `σ(q1)` has one place, or `g` is shareable.
-5. Every clue holds for `σ`.
+The places that the copies give act during the call. The other places of `C`
+rest.
 
-In a shared call, the places of `σ(q1)` can have different place types when
-`T1` is an interface.
+**Step 2: checks.** Checks 1 to 4 apply to each copy `σ`. Check 5 applies to
+the call.
+
+1. `σ(qi) ∈ C` for each `i`.
+2. `σ(qi) ≠ σ(qj)` for `i ≠ j`.
+3. `σ(qi)` satisfies `qi: Ti` for each `i`. Only the declaration of `σ(qi)` in
+   the header of the caller is used. A `qi` with no colon accepts any place.
+   A place with no colon is accepted only by a `qi` with no colon.
+4. Every clue holds for `σ`.
+5. The call has one copy, or `g` is shareable.
+
+Check 3 applies to each copy separately. So the copies of a shared call can
+run on places of different place types when `T1` is an interface.
 
 **Body and bindings.**
 
 - The body of `g` is checked once, under what its header states: the context
   is `{q1, ..., qn}`, the places are pairwise different, and each `qi` has
-  `Ti`. Checks 1 to 3 establish this at each call, and for each copy of a
-  shared call. So a call never checks the body of `g` again.
-- A binding `let f = g@(p1, ..., pn);` fixes `σ`. Checks 2 and 3 run at the
-  binding. Checks 1 and 5 run at each call of `f`, because the context of a
-  call can be narrower than the context of the binding.
+  `Ti`. Checks 1 to 3 establish this for each copy. So a call never checks
+  the body of `g` again.
+- A binding `let f = g@(p1, ..., pn);` fixes one copy. Checks 2 and 3 run at
+  the binding. Checks 1 and 4 run at each call of `f`, because the context of
+  a call can be narrower than the context of the binding.
 
-**Examples.** Each comment names the rule that gives `σ`, or the check that
-rejects the call.
+**Examples.** Each comment names the rule that gives the copies, or the check
+that rejects the call.
 
 ```
 fn g@(q)() { ... }
@@ -286,22 +297,22 @@ fn show@(q, r)(s: Shot@(q, r)) { ... }
 // n is Int@{a, b}
 fn f@(a, b)(xa: Int@a, xb: Int@b, n: Int, s: Shot@(b, a)) {
   // callee with one place
-  bright(xa);             // Set: σ(q) = {a}, result Bool@a
-  bright(n);              // Set: shared, σ(q) = {a, b}, result Bool@{a, b}
-  g();                    // Set: shared, σ(q) = {a, b}
-  g@b();                  // Written: a rests
+  bright(xa);             // Set: one copy on a, result Bool@a
+  bright(n);              // Set: two copies, on a and on b, result Bool@{a, b}
+  g();                    // Set: two copies, on a and on b
+  g@b();                  // Written: one copy on b, a rests
   @a { g@b(); }           // rejected by check 1
-  bright@{a, b}(xa);      // rejected by check 5: b does not know xa
-  delete(make());         // rejected by check 4: SimDevice is of kind Resource
-  @a { delete(make()); }  // Set: σ(q) = {a}
+  bright@{a, b}(xa);      // rejected by check 4: b does not know xa
+  delete(make());         // rejected by check 5: SimDevice is of kind Resource
+  @a { delete(make()); }  // Set: one copy on a
 
   // callee with several places
-  pair(xa, xb);           // One place: σ(q) = {a}, σ(r) = {b}
-  show(s);                // Position: σ(q) = {b}, σ(r) = {a}
-  h();                    // rejected: no rule gives q or r
-  h@(b, a)();             // Written
+  pair(xa, xb);           // One place: σ(q) = a, σ(r) = b
+  show(s);                // Position: σ(q) = b, σ(r) = a
+  h();                    // rejected: no rule gives σ(q) or σ(r)
+  h@(b, a)();             // Written: σ(q) = b, σ(r) = a
   h@(a, a)();             // rejected by check 2
-  pair@(a, b)(xb, xa);    // rejected by check 5: a does not know xb
+  pair@(a, b)(xb, xa);    // rejected by check 4: a does not know xb
 }
 ```
 
