@@ -96,5 +96,5 @@ section of `places.md`.
     type of the call could give it, as in `have = send(ok)`.
 23. **Function values as arguments.** A function type has the places where
     the function runs and the places where its value is known (section 5.2).
-    Section 5.4 takes a clue from the first only. The clue and the check for
-    the second are not specified.
+    Section 5.4 uses the first only, in rule Arguments and in check 4. The
+    rule and the check for the second are not specified.

@@ -207,7 +207,7 @@ A call is handled in two steps:
   - `B@P`: a leaf type or a place-free struct `B`, known on the places `P`.
   - `N@(p1, ..., pj)`: a located struct `N`, on these places by position. A
     function type `fn@(p1, ..., pj)(...)` counts as this form. The places
-    where a function value is known give nothing yet **(open)**
+    where a function value is known are not used yet **(open)**
     (open point 23).
 
 **Shared calls.** `g` is *shareable* if it runs on one place and each type of
@@ -216,64 +216,39 @@ with several placements is a *shared* call. Its copies get the same
 arguments, so the result is a shared value. This relies on rules that are
 **(open)** (open point 20).
 
-**Step 1: inference.** The arguments give clues. The written places and the
-clues give the placements. Then the placements give the type of the call.
-
-*Clues.* A parameter type names places of the callee. Its argument is a value
-of the caller, so it is tied to places of the caller. Comparing the two gives
-a clue: it limits the places of the caller that a placement `σ` can give to a
-place of the callee. There are two kinds of clue.
-
-A **Known clue** comes from a parameter of type `B@P`. The callee expects a
-value that the places `P` know. So a placement can give to a place of `P`
-only a place that knows the argument `e`: `σ(p) ∈ K(e)` for each `p` in `P`.
-
-```
-fn bright@(q)(n: Int) -> Bool    // the parameter n is Int@{q}
-
-bright(xa)    // xa is known on a only:   σ(q) is a
-bright(n)     // n is known on a and b:   σ(q) is a or b
-```
-
-A **Position clue** comes from a parameter of type `N@(p1, ..., pj)`. The
-argument has type `N@(a1, ..., aj)`. The two lists match by position:
-`σ(pl) = al` for each `l`.
-
-```
-fn show@(q, r)(s: Shot@(q, r))
-
-show(s)       // s is Shot@(b, a):   σ(q) = b and σ(r) = a
-```
-
-A located type nested in a parameter type also gives a Position clue.
-
-A clue does not choose a placement. The rules below read the clues to choose
-the placements, and check 4 then verifies every clue.
-
-*Placements.* The rules depend on the form of the call:
+**Step 1: inference.** The first rule that applies gives the placements:
 
 | Rule | Applies when | Gives |
 |---|---|---|
 | Written | the call is `g@(p1, ..., pn)(...)` | one placement, with `σ(qi) = pi` |
 | Written set | the call is `g@{p1, ..., pj}(...)` and `n = 1` | one placement for each `pl`, with `σ(q1) = pl` |
-| Set | the call writes no place and `n = 1` | one placement for each place `p` of `C` such that every clue holds with `σ(q1) = p` |
-| Position | the call writes no place and `n > 1`; a Position clue is `σ(qi) = a` | `σ(qi) = a` |
-| One place | the call writes no place and `n > 1`; a Known clue has `P = {qi}` and `K(e) = {a}` | `σ(qi) = a` |
+| Set | the call writes no place and `n = 1` | one placement for each place of `C` that knows every argument |
+| Arguments | the call writes no place and `n > 1` | one placement, where an argument gives each `σ(qi)` |
+
+In rule Arguments, an argument gives `σ(qi)` in one of two ways:
+
+- **By position.** A parameter has a type `N@(...)` with `qi` in its list.
+  The type of its argument has the place `a` at the same position. Then
+  `σ(qi) = a`.
+- **By one place.** A parameter has the type `B@{qi}`, and its argument is
+  known on one place `a` only. Then `σ(qi) = a`.
+
+Notes on the rules:
 
 - `g@(...)` must list exactly `n` places, and `g@{...}` needs `n = 1`.
-- A call with `n > 1` has one placement. If no rule gives a `σ(qi)`, the call
-  is rejected and its places must be written.
-- If rule Set gives no placement, the call is rejected.
-- With no argument, rule Set gives one placement for each place of `C`. A
-  literal is known on the whole context, so it does not remove a placement
-  (open point 21).
-- There is no search. If two clues disagree, check 4 rejects the call.
+- In rule Arguments, if no argument gives a `σ(qi)`, the call is rejected and
+  its places must be written. A located type nested in a parameter type also
+  gives places by position.
+- If rule Set gives no placement, the call is rejected. With no argument, it
+  gives one placement for each place of `C`. A literal is known on the whole
+  context, so it does not remove a placement (open point 21).
+- There is no search. If two arguments give different places to a `qi`,
+  check 4 rejects the call.
 - The context never chooses which function `g` is (section 11).
 - A place of `[...]` (section 6.1) gets the same place in every placement. It
-  is written at the call, or a Position clue gives it.
+  is written at the call, or an argument gives it by position.
 
-*Type of the call.* It is `R` with its places replaced through the
-placements.
+The type of the call is `R` with its places replaced through the placements:
 
 - `B@P` becomes `B` known on the places `σ(p)`, for each `p` in `P` and each
   placement `σ`. These places are `K` of the call.
@@ -291,7 +266,9 @@ to the call.
 3. `σ(qi)` satisfies `qi: Ti` for each `i`. Only the declaration of `σ(qi)` in
    the header of the caller is used. A `qi` with no colon accepts any place.
    A place with no colon is accepted only by a `qi` with no colon.
-4. Every clue holds for `σ`.
+4. Each argument `e` fits the type of its parameter:
+   - for `B@P`, the place `σ(p)` knows `e`, for each `p` in `P`;
+   - for `N@(p1, ..., pj)`, the type of `e` is `N@(σ(p1), ..., σ(pj))`.
 5. The call has one placement, or `g` is shareable.
 
 Check 3 applies to each placement separately. So the copies of a shared call
@@ -331,9 +308,9 @@ fn f@(a, b)(xa: Int@a, xb: Int@b, n: Int, s: Shot@(b, a)) {
   @a { delete(make()); }  // Set: one copy on a
 
   // callee with several places
-  pair(xa, xb);           // One place: σ(q) = a, σ(r) = b
-  show(s);                // Position: σ(q) = b, σ(r) = a
-  h();                    // rejected: no rule gives σ(q) or σ(r)
+  pair(xa, xb);           // Arguments, by one place: σ(q) = a, σ(r) = b
+  show(s);                // Arguments, by position: σ(q) = b, σ(r) = a
+  h();                    // rejected: no argument gives σ(q) or σ(r)
   h@(b, a)();             // Written: σ(q) = b, σ(r) = a
   h@(a, a)();             // rejected by check 2
   pair@(a, b)(xb, xa);    // rejected by check 4: a does not know xb
