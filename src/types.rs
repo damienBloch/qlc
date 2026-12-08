@@ -11,6 +11,8 @@ pub enum Type {
     SimDevice,
     /// A handle to a thread that runs a part of a function.
     ThreadHandle,
+    /// A function of the program.
+    Function,
 }
 
 impl Type {
@@ -19,6 +21,7 @@ impl Type {
             Type::Int => Kind::Data,
             Type::SimDevice => Kind::Resource,
             Type::ThreadHandle => Kind::Resource,
+            Type::Function => Kind::Data,
         }
     }
 }
@@ -29,6 +32,7 @@ impl fmt::Display for Type {
             Type::Int => write!(f, "Int"),
             Type::SimDevice => write!(f, "SimDevice"),
             Type::ThreadHandle => write!(f, "ThreadHandle"),
+            Type::Function => write!(f, "Function"),
         }
     }
 }
@@ -59,5 +63,10 @@ mod tests {
     #[test]
     fn thread_handle_is_a_resource() {
         assert_eq!(Type::ThreadHandle.kind(), Kind::Resource);
+    }
+
+    #[test]
+    fn function_is_data() {
+        assert_eq!(Type::Function.kind(), Kind::Data);
     }
 }

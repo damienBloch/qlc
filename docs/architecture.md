@@ -74,11 +74,12 @@ The types are in `src/types.rs`. Each type has a kind:
 - `Data`: a value that can be copied and dropped.
 - `Resource`: a value that must be used exactly once. It cannot be copied or dropped.
 
-There are three types:
+There are four types:
 
 - `Int`, a 64-bit signed integer, of kind `Data`;
 - `SimDevice`, a simulated device, of kind `Resource`;
-- `ThreadHandle`, a handle to a thread that runs one part of a function, of kind `Resource`.
+- `ThreadHandle`, a handle to a thread that runs one part of a function, of kind `Resource`;
+- `Function`, a function of the program, of kind `Data`.
 
 The type checker checks that `print` gets an `Int`, `delete` gets a `SimDevice`
 and `join` gets a `ThreadHandle`. Otherwise it reports a `TypeError::Mismatch`.
@@ -114,6 +115,10 @@ The second rule keeps threads out of the parts that threads run.
 The placed IR is a program whose places have been checked.
 In the placed IR, each statement has the places that run it, as a `PlaceSet`, and there are no blocks.
 Each expression of the placed IR has its type, as in the typed AST.
+In the placed IR, a function is a value: a function value is a function and some of the places it is located on.
+A projection keeps one of these places, and the argument of a thread is an expression.
+The place checker turns the `thread(f@a)` of the typed AST into a thread of the function `f` projected on `a`.
+`placed_ir::Program::new` computes the function value of each expression to check the rules of projections and threads.
 A statement in a block gets the places of the block.
 
 The projection splits each function into **parts**, one for each place the function runs on.
@@ -123,8 +128,8 @@ The parts IR refers to functions, variables and places by the same `FunctionId`,
 and `LocatedPlaceId` as the placed IR.
 The parts of a function are indexed by their `LocatedPlaceId`.
 Each part stores its number of variables: the number of variables of the whole function.
-In the parts IR, a function is a value, and a projection selects the part of a function value on one place.
-The projection stage turns `thread(f@a)` into a thread of the function `f` projected on `a`.
+The parts IR has the same function, projection and thread expressions as the placed IR.
+A projection selects the part of a function value on one place.
 
 The interpreter runs the only part of `main`.
 It uses the number of variables of a part to store their values in a `Vec`.

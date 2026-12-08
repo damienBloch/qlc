@@ -60,11 +60,13 @@ fn project_expression(expression: &Expression) -> parts_ir::Expression {
         ExpressionKind::Integer(value) => parts_ir::Expression::Integer(*value),
         ExpressionKind::Variable(variable) => parts_ir::Expression::Variable(*variable),
         ExpressionKind::NewSimDevice => parts_ir::Expression::NewSimDevice,
-        ExpressionKind::NewThread { function, place } => {
-            parts_ir::Expression::NewThread(Box::new(parts_ir::Expression::Projection {
-                function: Box::new(parts_ir::Expression::Function(*function)),
-                place: *place,
-            }))
+        ExpressionKind::Function(function) => parts_ir::Expression::Function(*function),
+        ExpressionKind::Projection { function, place } => parts_ir::Expression::Projection {
+            function: Box::new(project_expression(function)),
+            place: *place,
+        },
+        ExpressionKind::NewThread(function) => {
+            parts_ir::Expression::NewThread(Box::new(project_expression(function)))
         }
     }
 }
@@ -273,8 +275,13 @@ mod tests {
     }
 
     #[test]
-    fn thread_is_projected_as_a_thread_of_a_projected_function() {
-        let join = StatementKind::Join(Expression::new_thread(FunctionId(1), LocatedPlaceId(0)));
+    fn thread_of_a_projection_of_a_function_keeps_its_form() {
+        let projection =
+            Expression::projection(Expression::function(FunctionId(1)), LocatedPlaceId(0))
+                .expect("a `Function` expression has the type `Function`");
+        let thread =
+            Expression::new_thread(projection).expect("a `Projection` has the type `Function`");
+        let join = StatementKind::Join(thread);
         let program = Program::new(
             vec![
                 Function::new(

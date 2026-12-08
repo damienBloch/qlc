@@ -166,7 +166,11 @@ fn check_expression(
         }
         ExpressionKind::NewSimDevice => placed_ir::Expression::new_sim_device(),
         ExpressionKind::NewThread { function, place } => {
-            placed_ir::Expression::new_thread(*function, *place)
+            let function = placed_ir::Expression::function(*function);
+            let projection = placed_ir::Expression::projection(function, *place)
+                .expect("a `Function` expression has the type `Function`");
+            placed_ir::Expression::new_thread(projection)
+                .expect("a `Projection` has the type `Function`")
         }
     })
 }

@@ -10,14 +10,25 @@ use crate::types::{Kind, Type};
 
 /// A program.
 ///
-/// It follows these rules:
+/// The value of an expression of type `Function` is a function value:
+/// a function of the program and some of the places it is located on.
+/// The function value of an expression is:
+///
+/// - for an [`ExpressionKind::Function`], the function with all the places it is located on;
+/// - for an [`ExpressionKind::Projection`], the function value of its `function`
+///   with only its `place`;
+/// - for an [`ExpressionKind::Variable`], the function value of the `let` of this variable.
+///
+/// The program follows these rules:
 ///
 /// 1. the `main` function is one of the functions of the program;
-/// 2. each [`ExpressionKind::NewThread`] refers to a function of the program
-///    and to a place this function is located on;
-/// 3. a function that contains an [`ExpressionKind::NewThread`] is located on exactly one place,
+/// 2. each [`ExpressionKind::Function`] refers to a function of the program;
+/// 3. the `place` of each [`ExpressionKind::Projection`] is one of the places
+///    of the function value of its `function`;
+/// 4. a function that contains an [`ExpressionKind::NewThread`] is located on exactly one place,
 ///    of place type [`PlaceType::Host`];
-/// 4. the place of each [`ExpressionKind::NewThread`] has the place type [`PlaceType::Thread`].
+/// 5. the function value of the argument of each [`ExpressionKind::NewThread`]
+///    has exactly one place, and this place has the place type [`PlaceType::Thread`].
 pub struct Program {
     functions: Vec<Function>,
     main: FunctionId,
@@ -33,7 +44,7 @@ impl Program {
         );
         let program = Program { functions, main };
         for function in program.functions() {
-            check_threads(function.body(), function.header(), &program);
+            check_function_values(function, &program);
         }
         program
     }
@@ -66,7 +77,8 @@ impl Program {
 /// 4. a statement reads a variable only after the `let` of this variable,
 ///    and only if this `let` runs on every place of the statement;
 /// 5. a statement whose expression has a type of kind `Resource` has exactly one place;
-/// 6. each expression that reads a variable has the type of this variable.
+/// 6. each expression that reads a variable has the type of this variable;
+/// 7. the value of the `let` of a variable has the type of this variable.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Function {
     header: Header,
@@ -142,8 +154,13 @@ pub enum StatementKind {
 ///
 /// - an [`ExpressionKind::Integer`] has the type `Int`;
 /// - an [`ExpressionKind::NewSimDevice`] has the type `SimDevice`;
+/// - an [`ExpressionKind::Function`] has the type `Function`;
+/// - an [`ExpressionKind::Projection`] has the type `Function`;
 /// - an [`ExpressionKind::NewThread`] has the type `ThreadHandle`;
 /// - an [`ExpressionKind::Variable`] has the type of its variable.
+///
+/// The `function` of an [`ExpressionKind::Projection`] and the argument
+/// of an [`ExpressionKind::NewThread`] have the type `Function`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Expression {
     kind: ExpressionKind,
@@ -175,12 +192,35 @@ impl Expression {
         }
     }
 
-    /// An expression that creates a thread that runs the part of `function` on `place`.
-    pub fn new_thread(function: FunctionId, place: LocatedPlaceId) -> Self {
+    /// The function `function`, as a value.
+    pub fn function(function: FunctionId) -> Self {
         Expression {
-            kind: ExpressionKind::NewThread { function, place },
-            expression_type: Type::ThreadHandle,
+            kind: ExpressionKind::Function(function),
+            expression_type: Type::Function,
         }
+    }
+
+    /// The function value of `function` with only the place `place`.
+    /// Returns an error if `function` does not have the type `Function`.
+    pub fn projection(function: Expression, place: LocatedPlaceId) -> Result<Self, NotAFunction> {
+        check_function_type(&function)?;
+        Ok(Expression {
+            kind: ExpressionKind::Projection {
+                function: Box::new(function),
+                place,
+            },
+            expression_type: Type::Function,
+        })
+    }
+
+    /// An expression that creates a thread that runs the function value of `function`.
+    /// Returns an error if `function` does not have the type `Function`.
+    pub fn new_thread(function: Expression) -> Result<Self, NotAFunction> {
+        check_function_type(&function)?;
+        Ok(Expression {
+            kind: ExpressionKind::NewThread(Box::new(function)),
+            expression_type: Type::ThreadHandle,
+        })
     }
 
     pub fn kind(&self) -> &ExpressionKind {
@@ -200,23 +240,52 @@ pub enum ExpressionKind {
     Variable(VariableId),
     /// Creates a simulated device.
     NewSimDevice,
-    /// Creates a thread that runs the part of `function` on `place`,
-    /// as in [`crate::resolved_ast::Expression::NewThread`].
-    NewThread {
-        function: FunctionId,
+    /// A function, as a value. Its function value has every place the function is located on.
+    Function(FunctionId),
+    /// The function value of `function` with only the place `place`.
+    /// `place` is a place of the function of this function value,
+    /// not a place of the function that contains the expression.
+    Projection {
+        function: Box<Expression>,
         place: LocatedPlaceId,
     },
+    /// Creates a thread that runs the function value of the expression on its only place.
+    NewThread(Box<Expression>),
 }
 
-/// Panics if the threads created in `statements` do not follow the rules of [`Program`].
-/// `header` is the header of the function that contains `statements`.
-fn check_threads(statements: &[Statement], header: &Header, program: &Program) {
-    for statement in statements {
+/// An expression that must have the type `Function` has the type `found`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotAFunction {
+    pub found: Type,
+}
+
+/// Returns an error if `expression` does not have the type `Function`.
+fn check_function_type(expression: &Expression) -> Result<(), NotAFunction> {
+    match expression.expression_type() {
+        Type::Function => Ok(()),
+        found => Err(NotAFunction { found }),
+    }
+}
+
+/// Panics if the function values in the body of `function` do not follow the rules of [`Program`].
+fn check_function_values(function: &Function, program: &Program) {
+    // The function value set by the `let` of each variable, indexed by its id.
+    // `None` for a variable of another type than `Function`, and before its `let`.
+    let mut variable_values: Vec<Option<FunctionValue>> = vec![None; function.variable_count()];
+    for statement in function.body() {
         match &statement.kind {
             StatementKind::Print(value)
             | StatementKind::Delete(value)
-            | StatementKind::Join(value)
-            | StatementKind::Let { variable: _, value } => check_thread(value, header, program),
+            | StatementKind::Join(value) => {
+                function_value(value, function.header(), &variable_values, program);
+            }
+            StatementKind::Let { variable, value } => {
+                let function_value =
+                    function_value(value, function.header(), &variable_values, program);
+                *variable_values
+                    .get_mut(variable.0)
+                    .expect(VARIABLE_ID_IN_RANGE) = function_value;
+            }
         }
     }
 }
@@ -244,6 +313,11 @@ fn check_body(header: &Header, body: &[Statement], variables: &[Variable]) {
                     "each variable should be set by only one `let`"
                 );
                 *places = Some(&statement.places);
+                assert_eq!(
+                    value.expression_type(),
+                    variables[variable.0].variable_type,
+                    "the value of a `let` should have the type of its variable"
+                );
             }
         }
     }
@@ -253,16 +327,66 @@ fn check_body(header: &Header, body: &[Statement], variables: &[Variable]) {
     );
 }
 
-/// Panics if `expression` creates a thread that does not follow the rules of [`Program`].
+/// The function value of `expression`, or `None` if `expression` does not have the type `Function`.
+/// Panics if `expression` does not follow the rules of [`Program`].
 /// `header` is the header of the function that contains `expression`.
-fn check_thread(expression: &Expression, header: &Header, program: &Program) {
-    let ExpressionKind::NewThread {
-        function: part,
-        place,
-    } = expression.kind()
-    else {
-        return;
-    };
+/// `variable_values` is the function value set by the `let` of each variable,
+/// or `None` for a variable of another type than `Function`.
+fn function_value(
+    expression: &Expression,
+    header: &Header,
+    variable_values: &[Option<FunctionValue>],
+    program: &Program,
+) -> Option<FunctionValue> {
+    match expression.kind() {
+        ExpressionKind::Integer(_) | ExpressionKind::NewSimDevice => None,
+        ExpressionKind::Variable(variable) => {
+            let value = variable_values.get(variable.0).expect(VARIABLE_ID_IN_RANGE);
+            if expression.expression_type() != Type::Function {
+                return None;
+            }
+            Some(value.clone().expect(
+                "rules 4 and 7 of `Function` ensure that a variable of type `Function` \
+                 is set to a function value before it is read",
+            ))
+        }
+        ExpressionKind::Function(function) => {
+            let located_on = program.function(*function).header().located_on().len();
+            let places = PlaceSet::new((0..located_on).map(LocatedPlaceId))
+                .expect("`Header::new` checks that a function is located on at least one place");
+            Some(FunctionValue {
+                function: *function,
+                places,
+            })
+        }
+        ExpressionKind::Projection { function, place } => {
+            let value = function_value(function, header, variable_values, program)
+                .expect("an expression of type `Function` should have a function value");
+            assert!(
+                value.places.contains(*place),
+                "a projection should select a place of its function value"
+            );
+            Some(FunctionValue {
+                function: value.function,
+                places: PlaceSet::new([*place]).expect("a set of one place is a valid place set"),
+            })
+        }
+        ExpressionKind::NewThread(argument) => {
+            check_thread(argument, header, variable_values, program);
+            None
+        }
+    }
+}
+
+/// Panics if a thread that runs the function value of `argument`
+/// does not follow the rules of [`Program`].
+/// The parameters `header`, `variable_values` and `program` are as in [`function_value`].
+fn check_thread(
+    argument: &Expression,
+    header: &Header,
+    variable_values: &[Option<FunctionValue>],
+    program: &Program,
+) {
     assert!(
         matches!(
             header.located_on(),
@@ -270,15 +394,29 @@ fn check_thread(expression: &Expression, header: &Header, program: &Program) {
         ),
         "a function that creates a thread should be located on one place of place type `Host`"
     );
+    let value = function_value(argument, header, variable_values, program)
+        .expect("an expression of type `Function` should have a function value");
+    let place = value
+        .places
+        .single()
+        .expect("a thread should run a function value with exactly one place");
     let place_type = program
-        .function(*part)
+        .function(value.function)
         .header()
-        .located_place(*place)
+        .located_place(place)
         .place_type;
     assert!(
         place_type == Some(PlaceType::Thread),
         "a thread should run a part on a place of place type `Thread`"
     );
+}
+
+/// A function of the program and some of the places it is located on.
+#[derive(Clone)]
+struct FunctionValue {
+    function: FunctionId,
+    /// Places of `function`, not places of the function that contains the expression.
+    places: PlaceSet,
 }
 
 /// Panics if one of `places`, the places of a statement, is not a place the function is located on.
@@ -302,9 +440,8 @@ fn check_variables_read(
     variables: &[Variable],
 ) {
     match expression.kind() {
-        ExpressionKind::Integer(_)
-        | ExpressionKind::NewSimDevice
-        | ExpressionKind::NewThread { .. } => {}
+        ExpressionKind::Integer(_) | ExpressionKind::NewSimDevice | ExpressionKind::Function(_) => {
+        }
         ExpressionKind::Variable(variable) => {
             let set_on = let_places
                 .get(variable.0)
@@ -319,6 +456,12 @@ fn check_variables_read(
                 variables[variable.0].variable_type,
                 "an expression that reads a variable should have the type of this variable"
             );
+        }
+        ExpressionKind::Projection { function, .. } => {
+            check_variables_read(function, places, let_places, variables)
+        }
+        ExpressionKind::NewThread(function) => {
+            check_variables_read(function, places, let_places, variables)
         }
     }
 }
@@ -397,6 +540,28 @@ mod tests {
         StatementKind::Print(Expression::integer(value))
     }
 
+    /// The function whose id is `function`, as a value.
+    fn function_value_of(function: usize) -> Expression {
+        Expression::function(FunctionId(function))
+    }
+
+    /// The value of `variable`, of type `Function`.
+    fn read_function(variable: usize) -> Expression {
+        Expression::variable(VariableId(variable), Type::Function)
+    }
+
+    /// The function value of `function` with only the place whose id is `place`.
+    fn projection(function: Expression, place: usize) -> Expression {
+        Expression::projection(function, LocatedPlaceId(place))
+            .expect("the function of a test projection should have the type `Function`")
+    }
+
+    /// An expression that creates a thread that runs the function value of `function`.
+    fn thread_of(function: Expression) -> Expression {
+        Expression::new_thread(function)
+            .expect("the argument of a test thread should have the type `Function`")
+    }
+
     #[test]
     fn integer_has_the_type_int() {
         let expression = Expression::integer(1);
@@ -415,8 +580,39 @@ mod tests {
     #[test]
     fn new_thread_has_the_type_thread_handle() {
         assert_eq!(
-            Expression::new_thread(FunctionId(0), LocatedPlaceId(0)).expression_type(),
+            thread_of(function_value_of(0)).expression_type(),
             Type::ThreadHandle
+        );
+    }
+
+    #[test]
+    fn function_has_the_type_function() {
+        let expression = function_value_of(1);
+        assert_eq!(expression.expression_type(), Type::Function);
+        assert_eq!(expression.kind(), &ExpressionKind::Function(FunctionId(1)));
+    }
+
+    #[test]
+    fn projection_has_the_type_function() {
+        assert_eq!(
+            projection(function_value_of(1), 0).expression_type(),
+            Type::Function
+        );
+    }
+
+    #[test]
+    fn projection_of_an_expression_that_is_not_a_function_is_an_error() {
+        assert_eq!(
+            Expression::projection(Expression::integer(1), LocatedPlaceId(0)),
+            Err(NotAFunction { found: Type::Int })
+        );
+    }
+
+    #[test]
+    fn thread_of_an_expression_that_is_not_a_function_is_an_error() {
+        assert_eq!(
+            Expression::new_thread(Expression::integer(1)),
+            Err(NotAFunction { found: Type::Int })
         );
     }
 
@@ -440,6 +636,16 @@ mod tests {
             ),
         ];
         function(&["a"], body, &[Type::Int]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the value of a `let` should have the type of its variable")]
+    fn let_with_a_value_of_another_type_than_its_variable_panics() {
+        function(
+            &["a"],
+            vec![on(&[0], let_kind(0, Expression::integer(1)))],
+            &[Type::Function],
+        );
     }
 
     #[test]
@@ -499,6 +705,26 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "a variable should be set before it is read")]
+    fn variable_read_in_a_thread_before_its_let_panics() {
+        let body = vec![
+            on(&[0], StatementKind::Join(thread_of(read_function(0)))),
+            on(&[0], let_kind(0, function_value_of(1))),
+        ];
+        function(&["a"], body, &[Type::Function]);
+    }
+
+    #[test]
+    #[should_panic(expected = "a variable should be set before it is read")]
+    fn variable_read_in_a_projection_before_its_let_panics() {
+        let body = vec![
+            on(&[0], let_kind(1, projection(read_function(0), 0))),
+            on(&[0], let_kind(0, function_value_of(1))),
+        ];
+        function(&["a"], body, &[Type::Function, Type::Function]);
+    }
+
+    #[test]
     #[should_panic(
         expected = "a variable should be set on every place of a statement that reads it"
     )]
@@ -541,31 +767,52 @@ mod tests {
     }
 
     /// A function named `name` located on `located_on`, whose body creates a thread
-    /// of the part of the function `part_function` on its first place, and joins it.
+    /// of the projection of the function `part_function` on its place 0, and joins it.
     fn spawner(name: &str, located_on: Vec<LocatedPlace>, part_function: usize) -> Function {
-        let thread = Expression::new_thread(FunctionId(part_function), LocatedPlaceId(0));
+        let thread = thread_of(projection(function_value_of(part_function), 0));
         function_with(
             Header::new(name.to_string(), vec![], located_on),
             vec![on(&[0], StatementKind::Join(thread))],
             &[],
         )
     }
-    /// An empty function named `name` located on one place of place type `place_type`.
-    fn empty_function(name: &str, place_type: Option<PlaceType>) -> Function {
+
+    /// A function named `main` located on the host, with the body `body`
+    /// and the variables of types `variable_types`. Its statements run on the host.
+    fn host_main(body: Vec<StatementKind>, variable_types: &[Type]) -> Function {
+        let body = body.into_iter().map(|kind| on(&[0], kind)).collect();
+        function_with(Header::on_host("main".to_string()), body, variable_types)
+    }
+
+    /// An empty function named `name`, located on one place for each of `place_types`,
+    /// of this place type.
+    fn empty_function(name: &str, place_types: &[Option<PlaceType>]) -> Function {
+        let located_on = place_types
+            .iter()
+            .enumerate()
+            .map(|(i, &place_type)| place(&format!("p{i}"), place_type))
+            .collect();
         function_with(
-            Header::new(name.to_string(), vec![], vec![place("a", place_type)]),
+            Header::new(name.to_string(), vec![], located_on),
             vec![],
             &[],
         )
     }
 
+    /// A program of the functions `functions`, whose `main` function is the first one.
+    fn program(functions: Vec<Function>) -> Program {
+        Program::new(functions, FunctionId(0))
+    }
+
+    /// The place type `Thread`, as the place type of a located place.
+    const THREAD: Option<PlaceType> = Some(PlaceType::Thread);
+    /// The place type `Host`, as the place type of a located place.
+    const HOST: Option<PlaceType> = Some(PlaceType::Host);
+
     #[test]
     fn program_with_a_thread_that_follows_the_rules_is_created() {
         let main = spawner("main", vec![LocatedPlace::host()], 1);
-        let program = Program::new(
-            vec![main, empty_function("f", Some(PlaceType::Thread))],
-            FunctionId(0),
-        );
+        let program = program(vec![main, empty_function("f", &[THREAD])]);
         assert_eq!(program.functions().len(), 2);
         assert_eq!(program.main(), FunctionId(0));
     }
@@ -580,7 +827,14 @@ mod tests {
     #[should_panic(expected = "a function id should refer to a function of the program")]
     fn thread_of_a_function_that_does_not_exist_panics() {
         let main = spawner("main", vec![LocatedPlace::host()], 1);
-        Program::new(vec![main], FunctionId(0));
+        program(vec![main]);
+    }
+
+    #[test]
+    #[should_panic(expected = "a function id should refer to a function of the program")]
+    fn unused_function_value_of_a_function_that_does_not_exist_panics() {
+        let main = host_main(vec![let_kind(0, function_value_of(1))], &[Type::Function]);
+        program(vec![main]);
     }
 
     #[test]
@@ -588,27 +842,121 @@ mod tests {
         expected = "a function that creates a thread should be located on one place of place type `Host`"
     )]
     fn thread_created_outside_the_host_panics() {
-        let main = spawner("main", vec![place("a", Some(PlaceType::Thread))], 1);
-        Program::new(
-            vec![main, empty_function("f", Some(PlaceType::Thread))],
-            FunctionId(0),
-        );
+        let main = spawner("main", vec![place("a", THREAD)], 1);
+        program(vec![main, empty_function("f", &[THREAD])]);
     }
 
     #[test]
     #[should_panic(expected = "a thread should run a part on a place of place type `Thread`")]
     fn thread_on_a_place_of_place_type_host_panics() {
         let main = spawner("main", vec![LocatedPlace::host()], 1);
-        Program::new(
-            vec![main, empty_function("f", Some(PlaceType::Host))],
-            FunctionId(0),
-        );
+        program(vec![main, empty_function("f", &[HOST])]);
     }
 
     #[test]
     #[should_panic(expected = "a thread should run a part on a place of place type `Thread`")]
     fn thread_on_a_place_without_place_type_panics() {
         let main = spawner("main", vec![LocatedPlace::host()], 1);
-        Program::new(vec![main, empty_function("f", None)], FunctionId(0));
+        program(vec![main, empty_function("f", &[None])]);
+    }
+
+    #[test]
+    fn thread_of_a_function_on_one_place_is_accepted() {
+        let main = host_main(
+            vec![StatementKind::Join(thread_of(function_value_of(1)))],
+            &[],
+        );
+        let program = program(vec![main, empty_function("f", &[THREAD])]);
+        assert_eq!(program.functions().len(), 2);
+    }
+
+    #[test]
+    fn thread_of_a_function_value_in_a_variable_is_accepted() {
+        let main = host_main(
+            vec![
+                let_kind(0, function_value_of(1)),
+                let_kind(1, thread_of(read_function(0))),
+            ],
+            &[Type::Function, Type::ThreadHandle],
+        );
+        let program = program(vec![main, empty_function("f", &[THREAD])]);
+        assert_eq!(program.functions().len(), 2);
+    }
+
+    #[test]
+    fn thread_of_a_function_value_copied_to_another_variable_is_accepted() {
+        let main = host_main(
+            vec![
+                let_kind(0, function_value_of(1)),
+                let_kind(1, read_function(0)),
+                let_kind(2, thread_of(read_function(1))),
+            ],
+            &[Type::Function, Type::Function, Type::ThreadHandle],
+        );
+        let program = program(vec![main, empty_function("f", &[THREAD])]);
+        assert_eq!(program.functions().len(), 2);
+    }
+
+    #[test]
+    fn thread_of_a_projection_of_a_variable_is_accepted() {
+        let main = host_main(
+            vec![
+                let_kind(0, function_value_of(1)),
+                let_kind(1, thread_of(projection(read_function(0), 1))),
+            ],
+            &[Type::Function, Type::ThreadHandle],
+        );
+        let program = program(vec![main, empty_function("pair", &[THREAD, THREAD])]);
+        assert_eq!(program.functions().len(), 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "a thread should run a function value with exactly one place")]
+    fn thread_of_a_function_on_two_places_panics() {
+        let main = host_main(
+            vec![StatementKind::Join(thread_of(function_value_of(1)))],
+            &[],
+        );
+        program(vec![main, empty_function("pair", &[THREAD, THREAD])]);
+    }
+
+    #[test]
+    #[should_panic(expected = "a thread should run a part on a place of place type `Thread`")]
+    fn thread_of_a_variable_whose_function_is_on_a_host_place_panics() {
+        let main = host_main(
+            vec![
+                let_kind(0, function_value_of(1)),
+                let_kind(1, thread_of(read_function(0))),
+            ],
+            &[Type::Function, Type::ThreadHandle],
+        );
+        program(vec![main, empty_function("f", &[HOST])]);
+    }
+
+    #[test]
+    #[should_panic(expected = "a projection should select a place of its function value")]
+    fn projection_on_a_place_outside_its_function_value_panics() {
+        let pair_on_place_0 = projection(function_value_of(1), 0);
+        let main = host_main(
+            vec![StatementKind::Join(thread_of(projection(
+                pair_on_place_0,
+                1,
+            )))],
+            &[],
+        );
+        program(vec![main, empty_function("pair", &[THREAD, THREAD])]);
+    }
+
+    #[test]
+    #[should_panic(expected = "a projection should select a place of its function value")]
+    fn projection_on_a_place_that_the_function_is_not_located_on_panics() {
+        let main = host_main(
+            vec![StatementKind::Join(thread_of(projection(
+                function_value_of(1),
+                1,
+            )))],
+            &[],
+        );
+        program(vec![main, empty_function("f", &[THREAD])]);
     }
 }
