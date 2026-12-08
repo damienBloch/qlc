@@ -123,13 +123,17 @@ The parts IR refers to functions, variables and places by the same `FunctionId`,
 and `LocatedPlaceId` as the placed IR.
 The parts of a function are indexed by their `LocatedPlaceId`.
 Each part stores its number of variables: the number of variables of the whole function.
+In the parts IR, a function is a value, and a projection selects the part of a function value on one place.
+The projection stage turns `thread(f@a)` into a thread of the function `f` projected on `a`.
 
 The interpreter runs the only part of `main`.
 It uses the number of variables of a part to store their values in a `Vec`.
 The interpreter also takes an output writer (`&mut impl Write`).
 `print` writes to it.
 The command line passes stdout, and the unit tests pass a `Vec<u8>` to check the output.
-A `thread(f@a)` expression runs the part of `f` on `a` on a thread of the computer
+A function value is a function and the places of the parts that the value has.
+A projection keeps one of these places.
+A thread expression runs the only part of its function value on a thread of the computer
 and keeps what the part prints.
 A `join` waits for the thread and writes it to the output,
 so the output does not depend on when a thread runs.
@@ -149,7 +153,7 @@ There are two exceptions:
   `Header`, `LocatedPlace` and `PlaceType`. They are defined in `src/resolved_ast.rs`,
   and the later representations use them too.
 - `PlaceSet`. It is defined in `src/places/place_set.rs`, next to the place checker,
-  and the resolved AST, the typed AST and the placed IR use it.
+  and the resolved AST, the typed AST, the placed IR and the interpreter use it.
 
 Each stage is one public function.
 A stage only depends on the types of its input and output.

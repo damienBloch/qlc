@@ -131,11 +131,16 @@ pub enum Expression {
     Variable(VariableId),
     /// Creates a simulated device.
     NewSimDevice,
-    /// Creates a thread that runs the part of `function` on `place`.
-    NewThread {
-        function: FunctionId,
+    /// A function, as a value. The value has every part of the function.
+    Function(FunctionId),
+    /// The value of `function`, which is a function value, with only its part on `place`.
+    Projection {
+        function: Box<Expression>,
         place: LocatedPlaceId,
     },
+    /// Creates a thread that runs the only part of a function value,
+    /// which is the value of the expression.
+    NewThread(Box<Expression>),
 }
 
 /// Panics if `body` does not follow the rules about variables of [`Part`].
@@ -164,11 +169,13 @@ fn check_variables(body: &[Statement], variable_count: usize) {
 /// `is_set` tells, for each variable, whether it is set.
 fn check_variables_read(expression: &Expression, is_set: &[bool]) {
     match expression {
-        Expression::Integer(_) | Expression::NewSimDevice | Expression::NewThread { .. } => {}
+        Expression::Integer(_) | Expression::NewSimDevice | Expression::Function(_) => {}
         Expression::Variable(variable) => assert!(
             *is_set.get(variable.0).expect(VARIABLE_ID_IN_RANGE),
             "a variable should be set before it is read"
         ),
+        Expression::Projection { function, .. } => check_variables_read(function, is_set),
+        Expression::NewThread(function) => check_variables_read(function, is_set),
     }
 }
 
@@ -246,6 +253,28 @@ mod tests {
             ],
             1,
         );
+    }
+
+    /// The value of the variable `variable`.
+    fn variable(variable: usize) -> Box<Expression> {
+        Box::new(Expression::Variable(VariableId(variable)))
+    }
+
+    #[test]
+    #[should_panic(expected = "a variable should be set before it is read")]
+    fn variable_read_in_a_thread_before_its_let_panics() {
+        let thread = Statement::Join(Expression::NewThread(variable(0)));
+        part(vec![thread, let_integer(0, 1)], 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "a variable should be set before it is read")]
+    fn variable_read_in_a_projection_before_its_let_panics() {
+        let projection = Expression::Projection {
+            function: variable(0),
+            place: LocatedPlaceId(0),
+        };
+        part(vec![Statement::Print(projection), let_integer(0, 1)], 1);
     }
 
     #[test]

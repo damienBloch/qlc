@@ -60,17 +60,21 @@ fn project_expression(expression: &Expression) -> parts_ir::Expression {
         ExpressionKind::Integer(value) => parts_ir::Expression::Integer(*value),
         ExpressionKind::Variable(variable) => parts_ir::Expression::Variable(*variable),
         ExpressionKind::NewSimDevice => parts_ir::Expression::NewSimDevice,
-        ExpressionKind::NewThread { function, place } => parts_ir::Expression::NewThread {
-            function: *function,
-            place: *place,
-        },
+        ExpressionKind::NewThread { function, place } => {
+            parts_ir::Expression::NewThread(Box::new(parts_ir::Expression::Projection {
+                function: Box::new(parts_ir::Expression::Function(*function)),
+                place: *place,
+            }))
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::placed_ir::{FunctionId, Header, LocatedPlace, PlaceSet, Variable, VariableId};
+    use crate::placed_ir::{
+        FunctionId, Header, LocatedPlace, PlaceSet, PlaceType, Variable, VariableId,
+    };
     use crate::types::Type;
 
     /// A function located on the host, with the body `body` and one variable of type `Int`.
@@ -256,5 +260,44 @@ mod tests {
             ]
         );
         assert_eq!(projected.main(), FunctionId(1));
+    }
+
+    /// An empty function named `name`, located on one place of place type `Thread`.
+    fn thread_function(name: &str) -> Function {
+        let thread_place = LocatedPlace {
+            name: "a".to_string(),
+            place_type: Some(PlaceType::Thread),
+        };
+        let header = Header::new(name.to_string(), vec![], vec![thread_place]);
+        Function::new(header, vec![], vec![])
+    }
+
+    #[test]
+    fn thread_is_projected_as_a_thread_of_a_projected_function() {
+        let join = StatementKind::Join(Expression::new_thread(FunctionId(1), LocatedPlaceId(0)));
+        let program = Program::new(
+            vec![
+                Function::new(
+                    Header::on_host("main".to_string()),
+                    vec![on(&[0], join)],
+                    vec![],
+                ),
+                thread_function("work"),
+            ],
+            FunctionId(0),
+        );
+
+        let projected_thread =
+            parts_ir::Expression::NewThread(Box::new(parts_ir::Expression::Projection {
+                function: Box::new(parts_ir::Expression::Function(FunctionId(1))),
+                place: LocatedPlaceId(0),
+            }));
+        assert_eq!(
+            project(&program).functions()[0].parts(),
+            [Part::new(
+                vec![parts_ir::Statement::Join(projected_thread)],
+                0
+            )]
+        );
     }
 }

@@ -48,6 +48,15 @@ impl PlaceSet {
         self.places.len()
     }
 
+    /// The place of the set, if the set has exactly one place.
+    pub fn single(&self) -> Option<LocatedPlaceId> {
+        match self.places[..] {
+            [place] => Some(place),
+            [] => unreachable!("A place set should never be empty"),
+            _ => None,
+        }
+    }
+
     /// The places of the set, in increasing order of their ids.
     pub fn iter(&self) -> impl Iterator<Item = LocatedPlaceId> + '_ {
         self.places.iter().copied()
@@ -113,6 +122,12 @@ mod tests {
     #[test]
     fn len_is_the_number_of_places() {
         assert_eq!(set(&[0, 2]).len(), 2);
+    }
+
+    #[test]
+    fn single_is_the_place_of_a_set_with_one_place() {
+        assert_eq!(set(&[1]).single(), Some(LocatedPlaceId(1)));
+        assert_eq!(set(&[0, 1]).single(), None);
     }
 
     #[test]

@@ -9,7 +9,8 @@
 use std::io::Write;
 use std::thread::{self, Scope, ScopedJoinHandle};
 
-use crate::parts_ir::{Expression, Part, Program, Statement};
+use crate::parts_ir::{Expression, FunctionId, LocatedPlaceId, Part, Program, Statement};
+use crate::places::PlaceSet;
 
 /// Runs the `main` function of `program`, which has only one part.
 /// What the program prints is written to `output`.
@@ -80,39 +81,98 @@ impl<'scope, 'env> Runner<'scope, 'env, '_> {
             Expression::Variable(variable) => variables
                 .get(variable.0)
                 .expect(VARIABLE_ID_IN_RANGE)
+                .clone()
                 .expect(
                     "`parts_ir::Part::new` should ensure that a variable is set before it is read",
                 ),
-            Expression::NewThread { function, place } => {
-                let program = self.program;
-                let scope = self.scope;
-                let part = program.function(*function).part(*place);
-                let handle = scope.spawn(move || {
-                    let mut part_output = Vec::new();
-                    // Each thread of the computer has its own runner, with its own output and no thread yet.
-                    Runner {
-                        program,
-                        scope,
-                        threads: Threads::default(),
-                        output: &mut part_output,
-                    }
-                    .run_part(part);
-                    part_output
-                });
-                Value::Thread(self.threads.add(handle))
+            Expression::Function(function) => {
+                let part_count = self.program.function(*function).parts().len();
+                let places = PlaceSet::new((0..part_count).map(LocatedPlaceId)).expect(
+                    "`parts_ir::Function::new` should ensure that a function has at least one part",
+                );
+                Value::Function(FunctionValue {
+                    function: *function,
+                    places,
+                })
+            }
+            Expression::Projection { function, place } => {
+                let value = self.evaluate_function(function, variables);
+                assert!(
+                    value.places.contains(*place),
+                    "the stages before the interpreter should ensure that a projection selects a part of its function value"
+                );
+                let places = PlaceSet::new([*place])
+                    .expect("a set with one place should follow the rules of `PlaceSet`");
+                Value::Function(FunctionValue {
+                    function: value.function,
+                    places,
+                })
+            }
+            Expression::NewThread(argument) => {
+                let value = self.evaluate_function(argument, variables);
+                let place = value.places.single().expect(
+                    "the stages before the interpreter should ensure that a thread runs a function value with one part",
+                );
+                self.new_thread(value.function, place)
             }
         }
+    }
+
+    /// Returns the function value that is the value of `expression`.
+    /// `variables` is as in [`Runner::evaluate`].
+    fn evaluate_function(
+        &mut self,
+        expression: &Expression,
+        variables: &[Option<Value>],
+    ) -> FunctionValue {
+        match self.evaluate(expression, variables) {
+            Value::Function(value) => value,
+            _ => panic!(
+                "the stages before the interpreter should ensure that this expression is a function"
+            ),
+        }
+    }
+
+    /// Creates a thread that runs the part of `function` on `place`, and returns this thread.
+    fn new_thread(&mut self, function: FunctionId, place: LocatedPlaceId) -> Value {
+        let program = self.program;
+        let scope = self.scope;
+        let part = program.function(function).part(place);
+        let handle = scope.spawn(move || {
+            let mut part_output = Vec::new();
+            // Each thread of the computer has its own runner, with its own output and no thread yet.
+            Runner {
+                program,
+                scope,
+                threads: Threads::default(),
+                output: &mut part_output,
+            }
+            .run_part(part);
+            part_output
+        });
+        Value::Thread(self.threads.add(handle))
     }
 }
 
 /// A value computed by the program.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Value {
     Int(i64),
     /// A simulated device.
     SimDevice,
     /// A thread, which is joined once.
     Thread(ThreadId),
+    /// A function value.
+    Function(FunctionValue),
+}
+
+/// A function, with some of its parts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FunctionValue {
+    function: FunctionId,
+    /// The places of the parts that the value has.
+    /// They are places of `function`, not places of the code that holds the value.
+    places: PlaceSet,
 }
 
 /// The threads that a [`Runner`] created and that are not joined yet.
@@ -155,7 +215,7 @@ const VARIABLE_ID_IN_RANGE: &str = "`parts_ir::Part::new` checks variable ids";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parts_ir::{Function, FunctionId, LocatedPlaceId, VariableId};
+    use crate::parts_ir::{Function, VariableId};
 
     /// Runs `program` and returns what it printed.
     fn run_to_string(program: &Program) -> String {
@@ -205,12 +265,38 @@ mod tests {
     /// The place of the part of the `work` function of [`work_function`].
     const WORK_PLACE: LocatedPlaceId = LocatedPlaceId(0);
 
+    /// The id of the `work` function in [`program_with_work`].
+    const WORK: FunctionId = FunctionId(1);
+
+    /// The id of the `pair` function in [`program_with_work`].
+    const PAIR: FunctionId = FunctionId(2);
+
     /// An expression that creates a thread for the part of the `work` function.
     fn new_thread() -> Expression {
-        Expression::NewThread {
-            function: FunctionId(1),
-            place: WORK_PLACE,
+        thread(projection(function(WORK), WORK_PLACE))
+    }
+
+    /// The function `function`, as a value.
+    fn function(function: FunctionId) -> Expression {
+        Expression::Function(function)
+    }
+
+    /// The value of `function` with only its part on `place`.
+    fn projection(function: Expression, place: LocatedPlaceId) -> Expression {
+        Expression::Projection {
+            function: Box::new(function),
+            place,
         }
+    }
+
+    /// An expression that creates a thread for the only part of the function value `function`.
+    fn thread(function: Expression) -> Expression {
+        Expression::NewThread(Box::new(function))
+    }
+
+    /// The value of `variable`.
+    fn variable(variable: usize) -> Expression {
+        Expression::Variable(VariableId(variable))
     }
 
     /// A statement that joins `variable`.
@@ -218,13 +304,19 @@ mod tests {
         Statement::Join(Expression::Variable(VariableId(variable)))
     }
 
-    /// A program whose `main` function has the body `body` and `variable_count` variables,
-    /// and whose `work` function prints 1 on its only place.
+    /// A program whose `main` function has the body `body` and `variable_count` variables.
+    /// Its `work` function prints 1 on its only place.
+    /// Its `pair` function prints 1 on place 0 and 2 on place 1.
     fn program_with_work(body: Vec<Statement>, variable_count: usize) -> Program {
+        let pair = Function::new(
+            "pair".to_string(),
+            vec![Part::new(vec![print(1)], 0), Part::new(vec![print(2)], 0)],
+        );
         Program::new(
             vec![
                 host_function("main", body, variable_count),
                 work_function(vec![print(1)]),
+                pair,
             ],
             FunctionId(0),
         )
@@ -250,6 +342,63 @@ mod tests {
             join_variable(1),
         ];
         assert_eq!(run_to_string(&program_with_work(body, 2)), "1\n1\n");
+    }
+
+    #[test]
+    fn thread_of_a_function_with_one_part_runs_this_part() {
+        let body = vec![Statement::Join(thread(function(WORK)))];
+        assert_eq!(run_to_string(&program_with_work(body, 0)), "1\n");
+    }
+
+    #[test]
+    fn thread_of_a_function_value_in_a_variable_runs_its_part() {
+        let body = vec![
+            let_statement(0, function(WORK)),
+            let_statement(1, thread(variable(0))),
+            join_variable(1),
+        ];
+        assert_eq!(run_to_string(&program_with_work(body, 2)), "1\n");
+    }
+
+    #[test]
+    fn thread_of_a_projection_runs_the_part_on_its_place() {
+        let body = vec![Statement::Join(thread(projection(
+            function(PAIR),
+            LocatedPlaceId(1),
+        )))];
+        assert_eq!(run_to_string(&program_with_work(body, 0)), "2\n");
+    }
+
+    #[test]
+    fn projection_of_a_function_value_in_a_variable_selects_the_part_on_its_place() {
+        let body = vec![
+            let_statement(0, function(PAIR)),
+            let_statement(1, thread(projection(variable(0), LocatedPlaceId(0)))),
+            join_variable(1),
+        ];
+        assert_eq!(run_to_string(&program_with_work(body, 2)), "1\n");
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "the stages before the interpreter should ensure that a thread runs a function value with one part"
+    )]
+    fn thread_of_a_function_value_with_two_parts_panics() {
+        let body = vec![Statement::Join(thread(function(PAIR)))];
+        run_to_string(&program_with_work(body, 0));
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "the stages before the interpreter should ensure that a projection selects a part of its function value"
+    )]
+    fn projection_on_a_place_that_the_function_value_does_not_have_panics() {
+        let on_place_0 = projection(function(PAIR), LocatedPlaceId(0));
+        let body = vec![Statement::Join(thread(projection(
+            on_place_0,
+            LocatedPlaceId(1),
+        )))];
+        run_to_string(&program_with_work(body, 0));
     }
 
     #[test]
