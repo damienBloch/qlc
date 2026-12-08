@@ -22,6 +22,7 @@ that were rejected.
 | Located | A value is located on the places where it has a part. A function is located on the places it runs on. | 3, 5.1 |
 | Context | The places that run a piece of code. | 5.3 |
 | Shared call | A call where several places each run their own copy of a function. | 5.4 |
+| Placement | The places of the caller that one copy of a callee runs on. | 5.4 |
 | Part | The code of a function on one of its places. | 9 |
 
 Two syntactic families never mix:
@@ -183,23 +184,24 @@ bright(n)             // the places are inferred from n
 bright@{a, b}(n)      // one copy of bright on a, one copy on b
 ```
 
-A call runs one or more *copies* of the callee. A copy gives one place of the
-caller to each place the callee runs on. Most calls have one copy. A shared
-call has several copies, and each copy runs on its own place.
+A call runs one or more *copies* of the callee. Each copy has a *placement*
+`σ`, which gives one place of the caller to each place the callee runs on.
+Most calls have one copy. A shared call has several copies, and each copy
+runs on its own place.
 
 A call is handled in two steps:
 
-1. **Inference** gives the copies and the type of the call. It reads only the
-   written places and the arguments, never the use of the result
+1. **Inference** gives the placements and the type of the call. It reads only
+   the written places and the arguments, never the use of the result
    (open point 22).
-2. **Checks** accept or reject the copies. They never choose them.
+2. **Checks** accept or reject the placements. They never choose them.
 
 **Notation.**
 
 - The callee is `g@(q1: T1, ..., qn: Tn)(x1: A1, ..., xk: Ak) -> R`.
 - `C` is the context of the call.
 - `K(e)` is the set of places of `C` that know `e` (section 8).
-- A copy `σ` gives one place `σ(qi)` to each `qi`.
+- A placement `σ` gives one place `σ(qi)` to each `qi`.
 - After the defaults of section 5.3, each type of the signature has one of
   two forms:
   - `B@P`: a leaf type or a place-free struct `B`, known on the places `P`.
@@ -210,57 +212,79 @@ A call is handled in two steps:
 
 **Shared calls.** `g` is *shareable* if it runs on one place and each type of
 its signature is `B@{q1}` with `B` of kind Data (`specification.md`). A call
-with several copies is a *shared* call. The copies get the same arguments, so
-the result is a shared value. This relies on rules that are **(open)**
-(open point 20).
+with several placements is a *shared* call. Its copies get the same
+arguments, so the result is a shared value. This relies on rules that are
+**(open)** (open point 20).
 
 **Step 1: inference.** The arguments give clues. The written places and the
-clues give the copies. Then the copies give the type of the call.
+clues give the placements. Then the placements give the type of the call.
 
-*Clues.* Each argument `e` gives a constraint on a copy `σ`. It depends on the
-type of its parameter:
+*Clues.* A parameter type names places of the callee. Its argument is a value
+of the caller, so it is tied to places of the caller. Comparing the two gives
+a clue: it limits the places of the caller that a placement `σ` can give to a
+place of the callee. There are two kinds of clue.
 
-| Clue | Parameter type | Constraint |
-|---|---|---|
-| Known | `B@P` | `σ(p) ∈ K(e)` for each `p` in `P`: the places given to `P` know the argument |
-| Position | `N@(p1, ..., pj)`, and `e` has type `N@(a1, ..., aj)` | `σ(pl) = al` for each `l`: the places match by position |
+A **Known clue** comes from a parameter of type `B@P`. The callee expects a
+value that the places `P` know. So a placement can give to a place of `P`
+only a place that knows the argument `e`: `σ(p) ∈ K(e)` for each `p` in `P`.
+
+```
+fn bright@(q)(n: Int) -> Bool    // the parameter n is Int@{q}
+
+bright(xa)    // xa is known on a only:   σ(q) is a
+bright(n)     // n is known on a and b:   σ(q) is a or b
+```
+
+A **Position clue** comes from a parameter of type `N@(p1, ..., pj)`. The
+argument has type `N@(a1, ..., aj)`. The two lists match by position:
+`σ(pl) = al` for each `l`.
+
+```
+fn show@(q, r)(s: Shot@(q, r))
+
+show(s)       // s is Shot@(b, a):   σ(q) = b and σ(r) = a
+```
 
 A located type nested in a parameter type also gives a Position clue.
 
-*Copies.* The rules depend on the form of the call:
+A clue does not choose a placement. The rules below read the clues to choose
+the placements, and check 4 then verifies every clue.
+
+*Placements.* The rules depend on the form of the call:
 
 | Rule | Applies when | Gives |
 |---|---|---|
-| Written | the call is `g@(p1, ..., pn)(...)` | one copy, with `σ(qi) = pi` |
-| Written set | the call is `g@{p1, ..., pj}(...)` and `n = 1` | one copy for each `pl`, with `σ(q1) = pl` |
-| Set | the call writes no place and `n = 1` | one copy for each place `p` of `C` such that every clue holds with `σ(q1) = p` |
+| Written | the call is `g@(p1, ..., pn)(...)` | one placement, with `σ(qi) = pi` |
+| Written set | the call is `g@{p1, ..., pj}(...)` and `n = 1` | one placement for each `pl`, with `σ(q1) = pl` |
+| Set | the call writes no place and `n = 1` | one placement for each place `p` of `C` such that every clue holds with `σ(q1) = p` |
 | Position | the call writes no place and `n > 1`; a Position clue is `σ(qi) = a` | `σ(qi) = a` |
 | One place | the call writes no place and `n > 1`; a Known clue has `P = {qi}` and `K(e) = {a}` | `σ(qi) = a` |
 
 - `g@(...)` must list exactly `n` places, and `g@{...}` needs `n = 1`.
-- A call with `n > 1` has one copy. If no rule gives a `σ(qi)`, the call is
-  rejected and its places must be written.
-- If rule Set gives no copy, the call is rejected.
-- With no argument, rule Set gives one copy for each place of `C`. A literal
-  is known on the whole context, so it does not remove a copy
+- A call with `n > 1` has one placement. If no rule gives a `σ(qi)`, the call
+  is rejected and its places must be written.
+- If rule Set gives no placement, the call is rejected.
+- With no argument, rule Set gives one placement for each place of `C`. A
+  literal is known on the whole context, so it does not remove a placement
   (open point 21).
 - There is no search. If two clues disagree, check 4 rejects the call.
 - The context never chooses which function `g` is (section 11).
-- A place of `[...]` (section 6.1) gets the same place in every copy. It is
-  written at the call, or a Position clue gives it.
+- A place of `[...]` (section 6.1) gets the same place in every placement. It
+  is written at the call, or a Position clue gives it.
 
-*Type of the call.* It is `R` with its places replaced through the copies.
+*Type of the call.* It is `R` with its places replaced through the
+placements.
 
 - `B@P` becomes `B` known on the places `σ(p)`, for each `p` in `P` and each
-  copy `σ`. These places are `K` of the call.
-- `N@(p1, ..., pj)` becomes `N@(σ(p1), ..., σ(pj))`. Such a call has one copy,
-  because a shareable function has no such result.
+  placement `σ`. These places are `K` of the call.
+- `N@(p1, ..., pj)` becomes `N@(σ(p1), ..., σ(pj))`. Such a call has one
+  placement, because a shareable function has no such result.
 
-The places that the copies give act during the call. The other places of `C`
-rest.
+The places that the placements give act during the call. The other places of
+`C` rest.
 
-**Step 2: checks.** Checks 1 to 4 apply to each copy `σ`. Check 5 applies to
-the call.
+**Step 2: checks.** Checks 1 to 4 apply to each placement `σ`. Check 5 applies
+to the call.
 
 1. `σ(qi) ∈ C` for each `i`.
 2. `σ(qi) ≠ σ(qj)` for `i ≠ j`.
@@ -268,23 +292,23 @@ the call.
    the header of the caller is used. A `qi` with no colon accepts any place.
    A place with no colon is accepted only by a `qi` with no colon.
 4. Every clue holds for `σ`.
-5. The call has one copy, or `g` is shareable.
+5. The call has one placement, or `g` is shareable.
 
-Check 3 applies to each copy separately. So the copies of a shared call can
-run on places of different place types when `T1` is an interface.
+Check 3 applies to each placement separately. So the copies of a shared call
+can run on places of different place types when `T1` is an interface.
 
 **Body and bindings.**
 
 - The body of `g` is checked once, under what its header states: the context
   is `{q1, ..., qn}`, the places are pairwise different, and each `qi` has
-  `Ti`. Checks 1 to 3 establish this for each copy. So a call never checks
-  the body of `g` again.
-- A binding `let f = g@(p1, ..., pn);` fixes one copy. Checks 2 and 3 run at
-  the binding. Checks 1 and 4 run at each call of `f`, because the context of
-  a call can be narrower than the context of the binding.
+  `Ti`. Checks 1 to 3 establish this for each placement. So a call never
+  checks the body of `g` again.
+- A binding `let f = g@(p1, ..., pn);` fixes one placement. Checks 2 and 3 run
+  at the binding. Checks 1 and 4 run at each call of `f`, because the context
+  of a call can be narrower than the context of the binding.
 
-**Examples.** Each comment names the rule that gives the copies, or the check
-that rejects the call.
+**Examples.** Each comment names the rule that gives the placements, or the
+check that rejects the call.
 
 ```
 fn g@(q)() { ... }
