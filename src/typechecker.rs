@@ -141,7 +141,7 @@ const VARIABLE_ID_IN_RANGE: &str = "`resolved_ast::Function::new` checks variabl
 #[cfg(test)]
 mod tests {
     use super::*;
-    use resolved_ast::{FunctionId, Header, LocatedPlace, LocatedPlaceId, VariableId};
+    use resolved_ast::{FunctionId, Header, LocatedPlace, LocatedPlaceId, PlaceSet, VariableId};
 
     /// Checks a program whose only function is `main`, with the body `body`
     /// and `variable_count` variables.
@@ -261,7 +261,8 @@ mod tests {
     /// A resolved block on the first place of its function, with the body `body`.
     fn narrow_on_first_place(body: Vec<resolved_ast::Statement>) -> resolved_ast::Statement {
         resolved_ast::Statement::Narrow {
-            places: vec![LocatedPlaceId(0)],
+            places: PlaceSet::new([LocatedPlaceId(0)])
+                .expect("the places of a test should be a valid place set"),
             body,
         }
     }
@@ -296,7 +297,8 @@ mod tests {
         assert_eq!(
             program.function(program.main()).body()[1],
             typed_ast::Statement::Narrow {
-                places: vec![LocatedPlaceId(0)],
+                places: PlaceSet::new([LocatedPlaceId(0)])
+                    .expect("the places of a test should be a valid place set"),
                 body: vec![
                     typed_ast::Statement::Let {
                         variable: VariableId(1),

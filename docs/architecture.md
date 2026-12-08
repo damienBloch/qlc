@@ -37,7 +37,7 @@ flowchart LR
 | Resolver     | `src/resolver.rs`    | `ast::Program`          | `resolved_ast::Program` |
 | Type checker | `src/typechecker.rs` | `resolved_ast::Program` | `typed_ast::Program`    |
 | Linearity    | `src/linearity.rs`   | `&typed_ast::Program`   | `()`                    |
-| Places       | `src/places.rs`      | `&typed_ast::Program`   | `placed_ir::Program`    |
+| Places       | `src/places/mod.rs`  | `&typed_ast::Program`   | `placed_ir::Program`    |
 | Projection   | `src/projection.rs`  | `&placed_ir::Program`   | `parts_ir::Program`     |
 | Interpreter  | `src/interpreter.rs` | `&parts_ir::Program`    | `()`                    |
 
@@ -56,6 +56,7 @@ its index in the places `f` is located on.
 In a narrowing block `@(a, b) { ... }`, the places are looked up in the same way,
 in the header of the enclosing function.
 A block cannot list a place twice.
+The resolved AST stores the places of a block as a `PlaceSet`: a set of at least one place, with no order.
 The resolved AST stores which function is `main`.
 It refers to each variable by a `VariableId`, its index in its function, instead of its name.
 Each function stores the name of each of its variables, indexed by its `VariableId`.
@@ -95,7 +96,7 @@ It is a separate stage from the type checker, so that its algorithm can change
 without changing the type checker. For example, branches will need a flow analysis.
 
 The place checker checks where values are known. It reads the typed AST and produces the placed IR.
-It tracks the context: the list of places that run a statement.
+It tracks the context: the set of places that run a statement.
 The context of the body of a function is the places the function is located on.
 Inside a block, the context is the places of the block.
 Each place of a block must be in the context around the block.
@@ -110,7 +111,7 @@ of place type `Thread` or with no place type (`PlaceError::ThreadOnHost`).
 These two rules depend on the header of the function, not on the context.
 The second rule keeps threads out of the parts that threads run.
 The placed IR is a program whose places have been checked.
-In the placed IR, each statement has the places that run it, and there are no blocks.
+In the placed IR, each statement has the places that run it, as a `PlaceSet`, and there are no blocks.
 A statement in a block gets the places of the block.
 
 The projection splits each function into **parts**, one for each place the function runs on.
@@ -140,9 +141,13 @@ The placed IR types are in `src/placed_ir.rs`. They are shared by the place chec
 The parts IR types are in `src/parts_ir.rs`. They are shared by the projection and the interpreter.
 Each of these representations has its own types for functions, statements and expressions.
 So each stage can store what it finds, and a stage does not depend on the representations of earlier stages.
-The only exceptions are the ids `FunctionId`, `VariableId` and `LocatedPlaceId`, and the header types
-`Header`, `LocatedPlace` and `PlaceType`: they are defined in `src/resolved_ast.rs`,
-and the later representations use them too.
+There are two exceptions:
+
+- The ids `FunctionId`, `VariableId` and `LocatedPlaceId`, and the header types
+  `Header`, `LocatedPlace` and `PlaceType`. They are defined in `src/resolved_ast.rs`,
+  and the later representations use them too.
+- `PlaceSet`. It is defined in `src/places/place_set.rs`, next to the place checker,
+  and the resolved AST, the typed AST and the placed IR use it.
 
 Each stage is one public function.
 A stage only depends on the types of its input and output.

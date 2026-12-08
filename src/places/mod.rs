@@ -1,7 +1,7 @@
 //! The place checker is the sixth stage. It checks where the values of the typed AST are known
 //! and produces the placed IR.
 //!
-//! The context of a statement is the list of places that run it.
+//! The context of a statement is the set of places that run it.
 //! The context of the body of a function is the places the function is located on.
 //! Inside a block, the context is the places of the block.
 //! Each place of a block must be in the context around the block.
@@ -24,6 +24,10 @@ use crate::placed_ir;
 use crate::typed_ast::{Expression, Function, LocatedPlaceId, PlaceType, Program, Statement};
 use crate::types::{Kind, Type};
 
+mod place_set;
+
+pub use place_set::{PlaceSet, PlaceSetError};
+
 /// An error in where the values of a program are known.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PlaceError {
@@ -32,6 +36,8 @@ pub enum PlaceError {
     ResourceOnSeveralPlaces { function: String, value_type: Type },
     /// In the function named `function`, a block is on the place named `place`,
     /// which is not in the context around the block.
+    /// If several places of the block are outside the context,
+    /// `place` is the one that the header of the function declares first.
     PlaceOutsideContext { function: String, place: String },
     /// The function named `function` creates a thread,
     /// but it is not located on exactly one place of type `Host`.
@@ -83,9 +89,8 @@ fn check_function(
     function: &Function,
     program: &Program,
 ) -> Result<placed_ir::Function, PlaceError> {
-    let located_on = (0..function.header().located_on().len())
-        .map(LocatedPlaceId)
-        .collect::<Vec<_>>();
+    let located_on = PlaceSet::new((0..function.header().located_on().len()).map(LocatedPlaceId))
+        .expect("`Header::new` checks that a function is located on at least one place");
     let mut body = Vec::new();
     check_statements(function.body(), &located_on, function, program, &mut body)?;
     let variables = function
@@ -105,10 +110,10 @@ fn check_function(
 
 /// Checks `statements`, which are in the body of `function`,
 /// and appends their placed IR to `placed_body`.
-/// `context` is the list of places that run `statements`.
+/// `context` is the set of places that run `statements`.
 fn check_statements(
     statements: &[Statement],
-    context: &[LocatedPlaceId],
+    context: &PlaceSet,
     function: &Function,
     program: &Program,
     placed_body: &mut Vec<placed_ir::Statement>,
@@ -134,18 +139,19 @@ fn check_statements(
                 continue;
             }
         };
-        let mut places = context.to_vec();
-        places.sort_by_key(|place| place.0);
-        placed_body.push(placed_ir::Statement { places, kind });
+        placed_body.push(placed_ir::Statement {
+            places: context.clone(),
+            kind,
+        });
     }
     Ok(())
 }
 
 /// Checks `expression`, which is in the body of `function`, and returns its placed IR.
-/// `context` is the list of places that run `expression`.
+/// `context` is the set of places that run `expression`.
 fn check_expression(
     expression: &Expression,
-    context: &[LocatedPlaceId],
+    context: &PlaceSet,
     function: &Function,
     program: &Program,
 ) -> Result<placed_ir::Expression, PlaceError> {
@@ -165,12 +171,12 @@ fn check_expression(
 /// Checks that each of `places`, the places of a block in the body of `function`,
 /// is in `context`, the context around the block.
 fn check_block_places(
-    places: &[LocatedPlaceId],
-    context: &[LocatedPlaceId],
+    places: &PlaceSet,
+    context: &PlaceSet,
     function: &Function,
 ) -> Result<(), PlaceError> {
-    match places.iter().find(|place| !context.contains(place)) {
-        Some(&outside) => Err(PlaceError::PlaceOutsideContext {
+    match places.iter().find(|&place| !context.contains(place)) {
+        Some(outside) => Err(PlaceError::PlaceOutsideContext {
             function: function.header().name().to_string(),
             place: function.header().located_place(outside).name.clone(),
         }),
@@ -213,7 +219,7 @@ fn check_thread(
 /// is not a resource used in `context`, a context of several places.
 fn check_resource(
     expression: &Expression,
-    context: &[LocatedPlaceId],
+    context: &PlaceSet,
     function: &Function,
 ) -> Result<(), PlaceError> {
     if context.len() == 1 {
@@ -423,7 +429,8 @@ mod tests {
     /// A block on the places `places`, given by their ids, with the body `body`.
     fn narrow(places: &[usize], body: Vec<Statement>) -> Statement {
         Statement::Narrow {
-            places: places.iter().map(|&place| LocatedPlaceId(place)).collect(),
+            places: PlaceSet::new(places.iter().map(|&place| LocatedPlaceId(place)))
+                .expect("the places of a test should be a valid place set"),
             body,
         }
     }
@@ -461,6 +468,18 @@ mod tests {
             Err(PlaceError::PlaceOutsideContext {
                 function: "f".to_string(),
                 place: "b".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn block_on_two_places_outside_its_context_reports_the_place_declared_first() {
+        let body = vec![narrow(&[2], vec![narrow(&[1, 0], vec![])])];
+        assert_eq!(
+            check_f(vec![a(), b(), place("c")], body, &[]),
+            Err(PlaceError::PlaceOutsideContext {
+                function: "f".to_string(),
+                place: "a".to_string(),
             })
         );
     }
@@ -535,7 +554,8 @@ mod tests {
     /// run by the places `places`, given by their ids.
     fn placed_print(places: &[usize], value: i64) -> placed_ir::Statement {
         placed_ir::Statement {
-            places: places.iter().map(|&place| LocatedPlaceId(place)).collect(),
+            places: PlaceSet::new(places.iter().map(|&place| LocatedPlaceId(place)))
+                .expect("the places of a test should be a valid place set"),
             kind: placed_ir::StatementKind::Print(placed_ir::Expression::Integer(value)),
         }
     }
@@ -557,12 +577,6 @@ mod tests {
             body,
             vec![placed_print(&[1], 1)],
         );
-    }
-
-    #[test]
-    fn block_on_places_in_decreasing_order_gives_places_in_increasing_order() {
-        let body = vec![narrow(&[1, 0], vec![print(1)])];
-        assert_placed_body(vec![a(), b()], body, vec![placed_print(&[0, 1], 1)]);
     }
 
     #[test]

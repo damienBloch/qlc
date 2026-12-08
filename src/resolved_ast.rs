@@ -14,13 +14,11 @@
 //! 3. each variable is set before it is read;
 //! 4. a variable set in a [`Statement::Narrow`] is not read after the end of this block.
 //!
-//! The places of each [`Statement::Narrow`] follow these rules:
-//!
-//! 1. there is at least one place;
-//! 2. no place is listed twice;
-//! 3. each place is a place the function is located on.
+//! Each place of a [`Statement::Narrow`] is a place the function is located on.
 
 use std::collections::HashSet;
+
+pub use crate::places::PlaceSet;
 
 pub struct Program {
     functions: Vec<Function>,
@@ -189,7 +187,7 @@ pub enum Statement {
     },
     /// Runs `body` on `places` only. `places` are places the function is located on.
     Narrow {
-        places: Vec<LocatedPlaceId>,
+        places: PlaceSet,
         body: Vec<Statement>,
     },
 }
@@ -303,15 +301,12 @@ fn check_statements(header: &Header, statements: &[Statement], variables: &mut V
     }
 }
 
-/// Panics if `places`, the places of a block, do not follow the rules of the module documentation.
+/// Panics if one of `places`, the places of a block, is not a place the function is located on.
 /// `header` is the header of the function.
-fn check_block_places(header: &Header, places: &[LocatedPlaceId]) {
-    assert!(!places.is_empty(), "a block should have at least one place");
-    let mut seen = HashSet::new();
-    for &place in places {
+fn check_block_places(header: &Header, places: &PlaceSet) {
+    for place in places.iter() {
         // Panics if the function is not located on `place`.
         header.located_place(place);
-        assert!(seen.insert(place), "a block should not list a place twice");
     }
 }
 
@@ -489,7 +484,8 @@ mod tests {
     /// A block on the places `places`, given by their ids, with the body `body`.
     fn narrow(places: &[usize], body: Vec<Statement>) -> Statement {
         Statement::Narrow {
-            places: places.iter().map(|&place| LocatedPlaceId(place)).collect(),
+            places: PlaceSet::new(places.iter().map(|&place| LocatedPlaceId(place)))
+                .expect("the places of a test should be a valid place set"),
             body,
         }
     }
@@ -542,18 +538,6 @@ mod tests {
             ],
             1,
         );
-    }
-
-    #[test]
-    #[should_panic(expected = "a block should have at least one place")]
-    fn block_without_places_panics() {
-        function_on_a_and_b(vec![narrow(&[], vec![])], 0);
-    }
-
-    #[test]
-    #[should_panic(expected = "a block should not list a place twice")]
-    fn block_with_a_place_twice_panics() {
-        function_on_a_and_b(vec![narrow(&[0, 0], vec![])], 0);
     }
 
     #[test]

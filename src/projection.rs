@@ -32,7 +32,7 @@ fn project_statements(
     part_body: &mut Vec<parts_ir::Statement>,
 ) {
     for statement in statements {
-        if !statement.places.contains(&place) {
+        if !statement.places.contains(place) {
             continue;
         }
         match &statement.kind {
@@ -68,7 +68,7 @@ fn project_expression(expression: &Expression) -> parts_ir::Expression {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::placed_ir::{FunctionId, Header, LocatedPlace, Variable, VariableId};
+    use crate::placed_ir::{FunctionId, Header, LocatedPlace, PlaceSet, Variable, VariableId};
     use crate::types::Type;
 
     /// A function located on the host, with the body `body` and one variable of type `Int`.
@@ -96,7 +96,8 @@ mod tests {
     /// A statement of kind `kind` run by the places `places`, given by their ids.
     fn on(places: &[usize], kind: StatementKind) -> Statement {
         Statement {
-            places: places.iter().map(|&place| LocatedPlaceId(place)).collect(),
+            places: PlaceSet::new(places.iter().map(|&place| LocatedPlaceId(place)))
+                .expect("the places of a test should be a valid place set"),
             kind,
         }
     }

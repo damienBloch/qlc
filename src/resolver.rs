@@ -31,7 +31,7 @@ use std::fmt;
 
 use crate::ast;
 use crate::resolved_ast::{
-    self, FunctionId, Header, LocatedPlace, LocatedPlaceId, PlaceType, VariableId,
+    self, FunctionId, Header, LocatedPlace, LocatedPlaceId, PlaceSet, PlaceType, VariableId,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -260,10 +260,7 @@ fn resolve_statement(
 }
 
 /// Resolves the places named `names` of a block, in the function whose header is `header`.
-fn resolve_block_places(
-    names: &[String],
-    header: &Header,
-) -> Result<Vec<LocatedPlaceId>, ResolveError> {
+fn resolve_block_places(names: &[String], header: &Header) -> Result<PlaceSet, ResolveError> {
     let mut places = Vec::new();
     for name in names {
         let place = lookup_located_place(header, name)?;
@@ -272,7 +269,10 @@ fn resolve_block_places(
         }
         places.push(place);
     }
-    Ok(places)
+    Ok(PlaceSet::new(places).expect(
+        "the parser should ensure that a block has at least one place, \
+         and the places listed twice are rejected above",
+    ))
 }
 
 /// Resolves the place named `place_name` in `header`. It must be a place the function is located on.
@@ -629,7 +629,8 @@ mod tests {
         body: Vec<resolved_ast::Statement>,
     ) -> resolved_ast::Statement {
         resolved_ast::Statement::Narrow {
-            places: places.iter().map(|&place| LocatedPlaceId(place)).collect(),
+            places: PlaceSet::new(places.iter().map(|&place| LocatedPlaceId(place)))
+                .expect("the places of a test should be a valid place set"),
             body,
         }
     }

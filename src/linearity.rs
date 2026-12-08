@@ -111,7 +111,7 @@ const VARIABLE_ID_IN_RANGE: &str = "`typed_ast::Function::new` checks variable i
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::typed_ast::{FunctionId, Header, LocatedPlaceId, Variable, VariableId};
+    use crate::typed_ast::{FunctionId, Header, LocatedPlaceId, PlaceSet, Variable, VariableId};
     use crate::types::Type;
 
     /// Checks a program whose only function is `main`, with the body `body`
@@ -177,7 +177,8 @@ mod tests {
     /// A block on the only place of `main`, with the body `body`.
     fn narrow_on_host(body: Vec<Statement>) -> Statement {
         Statement::Narrow {
-            places: vec![LocatedPlaceId(0)],
+            places: PlaceSet::new([LocatedPlaceId(0)])
+                .expect("the places of a test should be a valid place set"),
             body,
         }
     }

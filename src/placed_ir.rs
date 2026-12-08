@@ -4,7 +4,7 @@
 //! Each statement has the places that run it.
 
 pub use crate::resolved_ast::{
-    FunctionId, Header, LocatedPlace, LocatedPlaceId, PlaceType, VariableId,
+    FunctionId, Header, LocatedPlace, LocatedPlaceId, PlaceSet, PlaceType, VariableId,
 };
 use crate::types::{Kind, Type};
 
@@ -63,8 +63,7 @@ impl Program {
 ///
 /// 1. each [`VariableId`] is smaller than the number of variables of the function;
 /// 2. each variable is set by exactly one `let`;
-/// 3. the places of a statement are not empty, are in strictly increasing order of their ids,
-///    and are places the function is located on;
+/// 3. the places of a statement are places the function is located on;
 /// 4. a statement reads a variable only after the `let` of this variable,
 ///    and only if this `let` runs on every place of the statement;
 /// 5. a statement whose expression has a type of kind `Resource` has exactly one place.
@@ -117,8 +116,8 @@ pub struct Variable {
 /// A statement and the places that run it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Statement {
-    /// The places that run the statement, in increasing order of their ids.
-    pub places: Vec<LocatedPlaceId>,
+    /// The places that run the statement.
+    pub places: PlaceSet,
     pub kind: StatementKind,
 }
 
@@ -170,7 +169,7 @@ fn check_threads(statements: &[Statement], header: &Header, program: &Program) {
 /// `header` is the header of the function and `variables` are its variables.
 fn check_body(header: &Header, body: &[Statement], variables: &[Variable]) {
     // The places of the `let` of each variable, indexed by its id. `None` before its `let`.
-    let mut let_places: Vec<Option<&[LocatedPlaceId]>> = vec![None; variables.len()];
+    let mut let_places: Vec<Option<&PlaceSet>> = vec![None; variables.len()];
     for statement in body {
         check_statement_places(&statement.places, header);
         match &statement.kind {
@@ -226,18 +225,10 @@ fn check_thread(expression: &Expression, header: &Header, program: &Program) {
     );
 }
 
-/// Panics if `places`, the places of a statement, do not follow the rules of [`Function`].
+/// Panics if one of `places`, the places of a statement, is not a place the function is located on.
 /// `header` is the header of the function.
-fn check_statement_places(places: &[LocatedPlaceId], header: &Header) {
-    assert!(
-        !places.is_empty(),
-        "a statement should have at least one place"
-    );
-    assert!(
-        places.windows(2).all(|pair| pair[0].0 < pair[1].0),
-        "the places of a statement should be in strictly increasing order"
-    );
-    for &place in places {
+fn check_statement_places(places: &PlaceSet, header: &Header) {
+    for place in places.iter() {
         // Panics if the function is not located on `place`.
         header.located_place(place);
     }
@@ -248,8 +239,8 @@ fn check_statement_places(places: &[LocatedPlaceId], header: &Header) {
 /// `let_places` are the places of the `let` of each variable, or `None` before its `let`.
 fn check_variables_read(
     expression: &Expression,
-    places: &[LocatedPlaceId],
-    let_places: &[Option<&[LocatedPlaceId]>],
+    places: &PlaceSet,
+    let_places: &[Option<&PlaceSet>],
 ) {
     match expression {
         Expression::Integer(_) | Expression::NewSimDevice | Expression::NewThread { .. } => {}
@@ -259,7 +250,7 @@ fn check_variables_read(
                 .expect(VARIABLE_ID_IN_RANGE)
                 .expect("a variable should be set before it is read");
             assert!(
-                places.iter().all(|place| set_on.contains(place)),
+                places.is_subset(set_on),
                 "a variable should be set on every place of a statement that reads it"
             );
         }
@@ -269,7 +260,7 @@ fn check_variables_read(
 /// Panics if `expression` has a type of kind `Resource` and `places` has several places.
 /// `places` are the places of the statement that contains `expression`.
 /// `variables` are the variables of the function.
-fn check_resource(expression: &Expression, places: &[LocatedPlaceId], variables: &[Variable]) {
+fn check_resource(expression: &Expression, places: &PlaceSet, variables: &[Variable]) {
     assert!(
         places.len() == 1 || expression_type(expression, variables).kind() != Kind::Resource,
         "a statement with a value of kind `Resource` should have exactly one place"
@@ -332,7 +323,8 @@ mod tests {
     /// A statement of kind `kind` run by the places `places`, given by their ids.
     fn on(places: &[usize], kind: StatementKind) -> Statement {
         Statement {
-            places: places.iter().map(|&place| LocatedPlaceId(place)).collect(),
+            places: PlaceSet::new(places.iter().map(|&place| LocatedPlaceId(place)))
+                .expect("the places of a test should be a valid place set"),
             kind,
         }
     }
@@ -388,24 +380,6 @@ mod tests {
     #[should_panic(expected = "each variable should be set by a `let`")]
     fn variable_without_let_panics() {
         function(&["a"], vec![], &[Type::Int]);
-    }
-
-    #[test]
-    #[should_panic(expected = "a statement should have at least one place")]
-    fn statement_without_places_panics() {
-        function(&["a", "b"], vec![on(&[], print(1))], &[]);
-    }
-
-    #[test]
-    #[should_panic(expected = "the places of a statement should be in strictly increasing order")]
-    fn statement_with_places_in_decreasing_order_panics() {
-        function(&["a", "b"], vec![on(&[1, 0], print(1))], &[]);
-    }
-
-    #[test]
-    #[should_panic(expected = "the places of a statement should be in strictly increasing order")]
-    fn statement_with_a_place_twice_panics() {
-        function(&["a", "b"], vec![on(&[0, 0], print(1))], &[]);
     }
 
     #[test]
