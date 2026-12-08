@@ -2,7 +2,7 @@
 <project version="4">
   <component name="AgentCommitMessageProject"><![CDATA[{
   "mode": "CUSTOM",
-  "instruction": " Write a single subject line. Do not add a body unless the change cannot be understood from the subject alone, for example a breaking change or a non-obvious reason for the change. If you add a body, keep it to the smallest number of short lines.        "
+  "instruction": " Write a single subject line. Do not add a body that list the different changes but find a subject that covers all changes  "
 }]]></component>
   <component name="VcsDirectoryMappings">
     <mapping directory="$PROJECT_DIR$" vcs="Git" />
