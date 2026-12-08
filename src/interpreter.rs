@@ -19,86 +19,88 @@ pub fn run(program: &Program, output: &mut impl Write) {
     };
     // The scope ends when `main` ends, so every thread of the program is finished by then.
     thread::scope(|scope| {
-        run_part(main, program, scope, &mut Threads::default(), output);
+        Runner {
+            program,
+            scope,
+            threads: Threads::default(),
+            output,
+        }
+        .run_part(main);
     });
 }
 
-/// Runs `part`. `scope` is where its threads run,
-/// and `threads` contains the threads that are not joined yet.
-fn run_part<'scope, 'env>(
-    part: &'env Part,
+/// Runs parts on one thread of the computer.
+struct Runner<'scope, 'env, 'output> {
     program: &'env Program,
+    /// Where the threads of the program run.
     scope: &'scope Scope<'scope, 'env>,
-    threads: &mut Threads<'scope>,
-    output: &mut dyn Write,
-) {
-    // The value of each variable, indexed by its id. `None` until the variable is set.
-    let mut variables = vec![None; part.variable_count()];
-    for statement in part.body() {
-        match statement {
-            Statement::Print(expression) => {
-                match evaluate(expression, &variables, program, scope, threads) {
-                    Value::Int(value) => writeln!(output, "{value}")
+    /// The threads that this runner created and that are not joined yet.
+    threads: Threads<'scope>,
+    /// What the parts print is written here.
+    output: &'output mut dyn Write,
+}
+
+impl<'scope, 'env> Runner<'scope, 'env, '_> {
+    /// Runs `part`.
+    fn run_part(&mut self, part: &Part) {
+        // The value of each variable, indexed by its id. `None` until the variable is set.
+        let mut variables = vec![None; part.variable_count()];
+        for statement in part.body() {
+            match statement {
+                Statement::Print(expression) => match self.evaluate(expression, &variables) {
+                    Value::Int(value) => writeln!(self.output, "{value}")
                         .expect("writing the program output should succeed"),
                     _ => panic!("the type checker should ensure that `print` gets an `Int`"),
-                }
-            }
-            Statement::Delete(expression) => {
-                match evaluate(expression, &variables, program, scope, threads) {
+                },
+                Statement::Delete(expression) => match self.evaluate(expression, &variables) {
                     Value::SimDevice => {}
                     _ => panic!("the type checker should ensure that `delete` gets a `SimDevice`"),
-                }
-            }
-            Statement::Join(expression) => {
-                match evaluate(expression, &variables, program, scope, threads) {
-                    Value::Thread(thread) => output
-                        .write_all(&threads.join(thread))
+                },
+                Statement::Join(expression) => match self.evaluate(expression, &variables) {
+                    Value::Thread(thread) => self
+                        .output
+                        .write_all(&self.threads.join(thread))
                         .expect("writing the program output should succeed"),
                     _ => panic!("the type checker should ensure that `join` gets a `ThreadHandle`"),
+                },
+                Statement::Let { variable, value } => {
+                    let value = self.evaluate(value, &variables);
+                    *variables.get_mut(variable.0).expect(VARIABLE_ID_IN_RANGE) = Some(value);
                 }
-            }
-            Statement::Let { variable, value } => {
-                let value = evaluate(value, &variables, program, scope, threads);
-                *variables.get_mut(variable.0).expect(VARIABLE_ID_IN_RANGE) = Some(value);
             }
         }
     }
-}
 
-/// Returns the value of `expression`.
-/// `variables` contains the value of each variable of its part, or `None` if it is not set.
-/// `scope` is where the threads of the part run,
-/// and `threads` contains the threads that are not joined yet.
-fn evaluate<'scope, 'env>(
-    expression: &Expression,
-    variables: &[Option<Value>],
-    program: &'env Program,
-    scope: &'scope Scope<'scope, 'env>,
-    threads: &mut Threads<'scope>,
-) -> Value {
-    match expression {
-        Expression::Integer(value) => Value::Int(*value),
-        Expression::NewSimDevice => Value::SimDevice,
-        Expression::Variable(variable) => variables
-            .get(variable.0)
-            .expect(VARIABLE_ID_IN_RANGE)
-            .expect("`parts_ir::Part::new` should ensure that a variable is set before it is read"),
-        Expression::NewThread { function, place } => {
-            let part = program.function(*function).part(*place);
-            let handle = scope.spawn(|| {
-                let mut part_output = Vec::new();
-                // The place checker ensures that a part run by a thread creates no thread,
-                // so this part starts with no thread of its own.
-                run_part(
-                    part,
-                    program,
-                    scope,
-                    &mut Threads::default(),
-                    &mut part_output,
-                );
-                part_output
-            });
-            Value::Thread(threads.add(handle))
+    /// Returns the value of `expression`.
+    /// `variables` contains the value of each variable of its part, or `None` if it is not set.
+    fn evaluate(&mut self, expression: &Expression, variables: &[Option<Value>]) -> Value {
+        match expression {
+            Expression::Integer(value) => Value::Int(*value),
+            Expression::NewSimDevice => Value::SimDevice,
+            Expression::Variable(variable) => variables
+                .get(variable.0)
+                .expect(VARIABLE_ID_IN_RANGE)
+                .expect(
+                    "`parts_ir::Part::new` should ensure that a variable is set before it is read",
+                ),
+            Expression::NewThread { function, place } => {
+                let program = self.program;
+                let scope = self.scope;
+                let part = program.function(*function).part(*place);
+                let handle = scope.spawn(move || {
+                    let mut part_output = Vec::new();
+                    // Each thread of the computer has its own runner, with its own output and no thread yet.
+                    Runner {
+                        program,
+                        scope,
+                        threads: Threads::default(),
+                        output: &mut part_output,
+                    }
+                    .run_part(part);
+                    part_output
+                });
+                Value::Thread(self.threads.add(handle))
+            }
         }
     }
 }
@@ -113,7 +115,7 @@ enum Value {
     Thread(ThreadId),
 }
 
-/// The threads of a part that are not joined yet.
+/// The threads that a [`Runner`] created and that are not joined yet.
 #[derive(Default)]
 struct Threads<'scope> {
     /// Each thread that is not joined yet, indexed by its [`ThreadId`].
@@ -133,7 +135,7 @@ impl<'scope> Threads<'scope> {
         let handle = self
             .handles
             .get_mut(thread.0)
-            .expect("a thread id should refer to a thread of the part")
+            .expect("a thread id should refer to a thread of its runner")
             .take()
             .expect("the linearity checker should ensure that a thread is joined once");
         // A part only panics if qlc has a bug.
@@ -144,7 +146,7 @@ impl<'scope> Threads<'scope> {
     }
 }
 
-/// The index of a thread in the threads of a program.
+/// The index of a thread in the [`Threads`] of its [`Runner`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ThreadId(usize);
 
