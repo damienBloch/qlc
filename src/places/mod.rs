@@ -21,7 +21,9 @@
 use std::fmt;
 
 use crate::placed_ir;
-use crate::typed_ast::{Expression, Function, LocatedPlaceId, PlaceType, Program, Statement};
+use crate::typed_ast::{
+    Expression, ExpressionKind, Function, LocatedPlaceId, PlaceType, Program, Statement,
+};
 use crate::types::{Kind, Type};
 
 mod place_set;
@@ -157,11 +159,11 @@ fn check_expression(
 ) -> Result<placed_ir::Expression, PlaceError> {
     check_thread(expression, function, program)?;
     check_resource(expression, context, function)?;
-    Ok(match expression {
-        Expression::Integer(value) => placed_ir::Expression::Integer(*value),
-        Expression::Variable(variable) => placed_ir::Expression::Variable(*variable),
-        Expression::NewSimDevice => placed_ir::Expression::NewSimDevice,
-        Expression::NewThread { function, place } => placed_ir::Expression::NewThread {
+    Ok(match expression.kind() {
+        ExpressionKind::Integer(value) => placed_ir::Expression::Integer(*value),
+        ExpressionKind::Variable(variable) => placed_ir::Expression::Variable(*variable),
+        ExpressionKind::NewSimDevice => placed_ir::Expression::NewSimDevice,
+        ExpressionKind::NewThread { function, place } => placed_ir::Expression::NewThread {
             function: *function,
             place: *place,
         },
@@ -190,10 +192,10 @@ fn check_thread(
     function: &Function,
     program: &Program,
 ) -> Result<(), PlaceError> {
-    let Expression::NewThread {
+    let ExpressionKind::NewThread {
         function: part,
         place,
-    } = expression
+    } = expression.kind()
     else {
         return Ok(());
     };
@@ -225,7 +227,7 @@ fn check_resource(
     if context.len() == 1 {
         return Ok(());
     }
-    let value_type = expression_type(expression, function);
+    let value_type = expression.expression_type();
     if value_type.kind() == Kind::Resource {
         return Err(PlaceError::ResourceOnSeveralPlaces {
             function: function.header().name().to_string(),
@@ -233,22 +235,6 @@ fn check_resource(
         });
     }
     Ok(())
-}
-
-/// The type of `expression`, which is in the body of `function`.
-fn expression_type(expression: &Expression, function: &Function) -> Type {
-    match expression {
-        Expression::Integer(_) => Type::Int,
-        Expression::NewSimDevice => Type::SimDevice,
-        Expression::NewThread { .. } => Type::ThreadHandle,
-        Expression::Variable(variable) => {
-            function
-                .variables()
-                .get(variable.0)
-                .expect("`typed_ast::Function::new` checks variable ids")
-                .variable_type
-        }
-    }
 }
 
 #[cfg(test)]
@@ -328,9 +314,9 @@ mod tests {
         }
     }
 
-    /// A statement that deletes `variable`.
+    /// A statement that deletes `variable`, of type `SimDevice`.
     fn delete_variable(variable: usize) -> Statement {
-        Statement::Delete(Expression::Variable(VariableId(variable)))
+        Statement::Delete(Expression::variable(VariableId(variable), Type::SimDevice))
     }
 
     /// The error for a `SimDevice` in the function `f`.
@@ -349,10 +335,7 @@ mod tests {
         target_located_on: Vec<LocatedPlace>,
     ) -> Result<(), PlaceError> {
         let f = Function::new(header("f", target_located_on), vec![], vec![]);
-        let thread = Expression::NewThread {
-            function: FunctionId(1),
-            place: LocatedPlaceId(0),
-        };
+        let thread = Expression::new_thread(FunctionId(1), LocatedPlaceId(0));
         let spawner = Function::new(
             header("spawner", spawner_located_on),
             vec![Statement::Join(thread)],
@@ -437,13 +420,13 @@ mod tests {
 
     /// A statement that prints the integer `value`.
     fn print(value: i64) -> Statement {
-        Statement::Print(Expression::Integer(value))
+        Statement::Print(Expression::integer(value))
     }
 
     /// Statements that create a `SimDevice` in the variable 0 and delete it.
     fn create_and_delete_sim_device() -> Vec<Statement> {
         vec![
-            let_statement(0, Expression::NewSimDevice),
+            let_statement(0, Expression::new_sim_device()),
             delete_variable(0),
         ]
     }
@@ -505,8 +488,8 @@ mod tests {
     #[test]
     fn integers_on_several_places_are_accepted() {
         let body = vec![
-            let_statement(0, Expression::Integer(1)),
-            Statement::Print(Expression::Variable(VariableId(0))),
+            let_statement(0, Expression::integer(1)),
+            Statement::Print(Expression::variable(VariableId(0), Type::Int)),
         ];
         assert_eq!(check_f(vec![a(), b()], body, &[("x", Type::Int)]), Ok(()));
     }
@@ -514,7 +497,7 @@ mod tests {
     #[test]
     fn sim_device_on_one_place_is_accepted() {
         let body = vec![
-            let_statement(0, Expression::NewSimDevice),
+            let_statement(0, Expression::new_sim_device()),
             delete_variable(0),
         ];
         assert_eq!(check_f(vec![a()], body, &[("d", Type::SimDevice)]), Ok(()));
@@ -522,14 +505,14 @@ mod tests {
 
     #[test]
     fn new_sim_device_on_several_places_is_an_error() {
-        let body = vec![Statement::Delete(Expression::NewSimDevice)];
+        let body = vec![Statement::Delete(Expression::new_sim_device())];
         assert_eq!(check_f(vec![a(), b()], body, &[]), Err(sim_device_error()));
     }
 
     #[test]
     fn sim_device_in_a_variable_on_several_places_is_an_error() {
         let body = vec![
-            let_statement(0, Expression::NewSimDevice),
+            let_statement(0, Expression::new_sim_device()),
             delete_variable(0),
         ];
         assert_eq!(

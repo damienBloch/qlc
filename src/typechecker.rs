@@ -68,25 +68,25 @@ fn check_statement(
 ) -> Result<typed_ast::Statement, TypeError> {
     match statement {
         resolved_ast::Statement::Print(value) => {
-            let (value, value_type) = check_expression(value, variable_types);
-            expect_type(value_type, Type::Int)?;
+            let value = check_expression(value, variable_types);
+            expect_type(value.expression_type(), Type::Int)?;
             Ok(typed_ast::Statement::Print(value))
         }
         resolved_ast::Statement::Delete(value) => {
-            let (value, value_type) = check_expression(value, variable_types);
-            expect_type(value_type, Type::SimDevice)?;
+            let value = check_expression(value, variable_types);
+            expect_type(value.expression_type(), Type::SimDevice)?;
             Ok(typed_ast::Statement::Delete(value))
         }
         resolved_ast::Statement::Join(value) => {
-            let (value, value_type) = check_expression(value, variable_types);
-            expect_type(value_type, Type::ThreadHandle)?;
+            let value = check_expression(value, variable_types);
+            expect_type(value.expression_type(), Type::ThreadHandle)?;
             Ok(typed_ast::Statement::Join(value))
         }
         resolved_ast::Statement::Let { variable, value } => {
-            let (value, value_type) = check_expression(value, variable_types);
+            let value = check_expression(value, variable_types);
             *variable_types
                 .get_mut(variable.0)
-                .expect(VARIABLE_ID_IN_RANGE) = Some(value_type);
+                .expect(VARIABLE_ID_IN_RANGE) = Some(value.expression_type());
             Ok(typed_ast::Statement::Let { variable, value })
         }
         resolved_ast::Statement::Narrow { places, body } => {
@@ -114,20 +114,15 @@ fn expect_type(found: Type, expected: Type) -> Result<(), TypeError> {
 fn check_expression(
     expression: resolved_ast::Expression,
     variable_types: &[Option<Type>],
-) -> (typed_ast::Expression, Type) {
+) -> typed_ast::Expression {
     match expression {
-        resolved_ast::Expression::Integer(value) => {
-            (typed_ast::Expression::Integer(value), Type::Int)
+        resolved_ast::Expression::Integer(value) => typed_ast::Expression::integer(value),
+        resolved_ast::Expression::NewSimDevice => typed_ast::Expression::new_sim_device(),
+        resolved_ast::Expression::NewThread { function, place } => {
+            typed_ast::Expression::new_thread(function, place)
         }
-        resolved_ast::Expression::NewSimDevice => {
-            (typed_ast::Expression::NewSimDevice, Type::SimDevice)
-        }
-        resolved_ast::Expression::NewThread { function, place } => (
-            typed_ast::Expression::NewThread { function, place },
-            Type::ThreadHandle,
-        ),
-        resolved_ast::Expression::Variable(variable) => (
-            typed_ast::Expression::Variable(variable),
+        resolved_ast::Expression::Variable(variable) => typed_ast::Expression::variable(
+            variable,
             variable_types
                 .get(variable.0)
                 .expect(VARIABLE_ID_IN_RANGE)
@@ -302,9 +297,12 @@ mod tests {
                 body: vec![
                     typed_ast::Statement::Let {
                         variable: VariableId(1),
-                        value: typed_ast::Expression::NewSimDevice,
+                        value: typed_ast::Expression::new_sim_device(),
                     },
-                    typed_ast::Statement::Delete(typed_ast::Expression::Variable(VariableId(1))),
+                    typed_ast::Statement::Delete(typed_ast::Expression::variable(
+                        VariableId(1),
+                        Type::SimDevice,
+                    )),
                 ],
             }
         );
@@ -346,9 +344,12 @@ mod tests {
                 vec![
                     typed_ast::Statement::Let {
                         variable: VariableId(0),
-                        value: typed_ast::Expression::Integer(42),
+                        value: typed_ast::Expression::integer(42),
                     },
-                    typed_ast::Statement::Print(typed_ast::Expression::Variable(VariableId(0))),
+                    typed_ast::Statement::Print(typed_ast::Expression::variable(
+                        VariableId(0),
+                        Type::Int,
+                    )),
                 ],
                 vec![typed_ast::Variable {
                     name: "v0".to_string(),

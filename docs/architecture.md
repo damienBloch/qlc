@@ -68,6 +68,7 @@ At the end of a block, the resolver restores the names that were visible before 
 The type checker gives a type to each variable: the type of the value of its `let`.
 The typed AST keeps the `Header` of each function.
 The typed AST stores the name and the type of each variable of each function, indexed by its `VariableId`.
+It also stores the type of each expression, so the later stages do not compute it again.
 The types are in `src/types.rs`. Each type has a kind:
 
 - `Data`: a value that can be copied and dropped.

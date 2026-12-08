@@ -1,14 +1,15 @@
 //! The typed AST. The type checker produces it. The linearity checker and the place checker consume it.
 //!
 //! It is the resolved AST of a program whose types have been checked.
-//! Each variable has a name and a type.
+//! Each variable has a name and a type. Each expression has a type.
 //!
 //! The body of each function, including the bodies of its blocks, follows these rules about variables:
 //!
 //! 1. each [`VariableId`] is smaller than the number of variables of the function;
 //! 2. each variable is set by exactly one `let`;
 //! 3. each variable is set before it is read;
-//! 4. a variable set in a [`Statement::Narrow`] is not read after the end of this block.
+//! 4. a variable set in a [`Statement::Narrow`] is not read after the end of this block;
+//! 5. each expression that reads a variable has the type of this variable.
 //!
 //! Each place of a [`Statement::Narrow`] is a place the function is located on.
 
@@ -61,7 +62,7 @@ impl Function {
     /// Creates a function whose variables are `variables`, indexed by their [`VariableId`].
     /// Panics if `body` does not follow the rules of the module documentation.
     pub fn new(header: Header, body: Vec<Statement>, variables: Vec<Variable>) -> Self {
-        check_body(&header, &body, variables.len());
+        check_body(&header, &body, &variables);
         Function {
             header,
             body,
@@ -116,8 +117,64 @@ pub enum Statement {
     },
 }
 
+/// An expression and its type.
+///
+/// The type follows from the kind of the expression:
+///
+/// - an [`ExpressionKind::Integer`] has the type `Int`;
+/// - an [`ExpressionKind::NewSimDevice`] has the type `SimDevice`;
+/// - an [`ExpressionKind::NewThread`] has the type `ThreadHandle`;
+/// - an [`ExpressionKind::Variable`] has the type of its variable.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Expression {
+pub struct Expression {
+    kind: ExpressionKind,
+    expression_type: Type,
+}
+
+impl Expression {
+    /// An integer literal, such as `42`.
+    pub fn integer(value: i64) -> Self {
+        Expression {
+            kind: ExpressionKind::Integer(value),
+            expression_type: Type::Int,
+        }
+    }
+
+    /// The value of `variable`, whose type is `variable_type`.
+    pub fn variable(variable: VariableId, variable_type: Type) -> Self {
+        Expression {
+            kind: ExpressionKind::Variable(variable),
+            expression_type: variable_type,
+        }
+    }
+
+    /// An expression that creates a simulated device.
+    pub fn new_sim_device() -> Self {
+        Expression {
+            kind: ExpressionKind::NewSimDevice,
+            expression_type: Type::SimDevice,
+        }
+    }
+
+    /// An expression that creates a thread that runs the part of `function` on `place`.
+    pub fn new_thread(function: FunctionId, place: LocatedPlaceId) -> Self {
+        Expression {
+            kind: ExpressionKind::NewThread { function, place },
+            expression_type: Type::ThreadHandle,
+        }
+    }
+
+    pub fn kind(&self) -> &ExpressionKind {
+        &self.kind
+    }
+
+    pub fn expression_type(&self) -> Type {
+        self.expression_type
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ExpressionKind {
     /// An integer literal, such as `42`.
     Integer(i64),
     /// The value of a variable.
@@ -133,15 +190,15 @@ pub enum Expression {
 }
 
 /// Panics if `body` does not follow the rules of the module documentation.
-/// `header` is the header of the function and `variable_count` is its number of variables.
-fn check_body(header: &Header, body: &[Statement], variable_count: usize) {
-    let mut variables = VariableStates {
-        is_set: vec![false; variable_count],
-        is_visible: vec![false; variable_count],
+/// `header` is the header of the function and `variables` are its variables, indexed by their id.
+fn check_body(header: &Header, body: &[Statement], variables: &[Variable]) {
+    let mut states = VariableStates {
+        is_set: vec![false; variables.len()],
+        is_visible: vec![false; variables.len()],
     };
-    check_statements(header, body, &mut variables);
+    check_statements(header, body, variables, &mut states);
     assert!(
-        variables.is_set.iter().all(|&is_set| is_set),
+        states.is_set.iter().all(|&is_set| is_set),
         "each variable should be set by a `let`"
     );
 }
@@ -155,29 +212,34 @@ struct VariableStates {
 }
 
 /// Panics if `statements` do not follow the rules of the module documentation.
-/// `header` is the header of the function.
-/// `variables` is the state of the variables before `statements`. It is updated to the state after them.
-fn check_statements(header: &Header, statements: &[Statement], variables: &mut VariableStates) {
+/// `header` is the header of the function and `variables` are its variables, indexed by their id.
+/// `states` is the state of the variables before `statements`. It is updated to the state after them.
+fn check_statements(
+    header: &Header,
+    statements: &[Statement],
+    variables: &[Variable],
+    states: &mut VariableStates,
+) {
     for statement in statements {
         match statement {
             Statement::Print(value) | Statement::Delete(value) | Statement::Join(value) => {
-                check_variables_read(value, variables)
+                check_variables_read(value, variables, states)
             }
             Statement::Let { variable, value } => {
-                check_variables_read(value, variables);
-                let is_set = variables
+                check_variables_read(value, variables, states);
+                let is_set = states
                     .is_set
                     .get_mut(variable.0)
                     .expect(VARIABLE_ID_IN_RANGE);
                 assert!(!*is_set, "each variable should be set by only one `let`");
                 *is_set = true;
-                variables.is_visible[variable.0] = true;
+                states.is_visible[variable.0] = true;
             }
             Statement::Narrow { places, body } => {
                 check_block_places(header, places);
-                let visible_before_block = variables.is_visible.clone();
-                check_statements(header, body, variables);
-                variables.is_visible = visible_before_block;
+                let visible_before_block = states.is_visible.clone();
+                check_statements(header, body, variables, states);
+                states.is_visible = visible_before_block;
             }
         }
     }
@@ -192,22 +254,28 @@ fn check_block_places(header: &Header, places: &PlaceSet) {
     }
 }
 
-/// Panics if `expression` reads a variable that is not set or not visible.
-/// `variables` is the state of the variables before `expression`.
-fn check_variables_read(expression: &Expression, variables: &VariableStates) {
-    match expression {
-        Expression::Integer(_) | Expression::NewSimDevice | Expression::NewThread { .. } => {}
-        Expression::Variable(variable) => {
+/// Panics if `expression` reads a variable that is not set or not visible,
+/// or if its type is not the type of the variable it reads.
+/// `variables` are the variables of the function, indexed by their id.
+/// `states` is the state of the variables before `expression`.
+fn check_variables_read(expression: &Expression, variables: &[Variable], states: &VariableStates) {
+    match expression.kind() {
+        ExpressionKind::Integer(_)
+        | ExpressionKind::NewSimDevice
+        | ExpressionKind::NewThread { .. } => {}
+        ExpressionKind::Variable(variable) => {
             assert!(
-                *variables
-                    .is_set
-                    .get(variable.0)
-                    .expect(VARIABLE_ID_IN_RANGE),
+                *states.is_set.get(variable.0).expect(VARIABLE_ID_IN_RANGE),
                 "a variable should be set before it is read"
             );
             assert!(
-                variables.is_visible[variable.0],
+                states.is_visible[variable.0],
                 "a variable set in a block should not be read after the end of this block"
+            );
+            assert_eq!(
+                expression.expression_type(),
+                variables[variable.0].variable_type,
+                "an expression that reads a variable should have the type of this variable"
             );
         }
     }
@@ -234,21 +302,65 @@ mod tests {
     fn let_integer(variable: usize, value: i64) -> Statement {
         Statement::Let {
             variable: VariableId(variable),
-            value: Expression::Integer(value),
+            value: Expression::integer(value),
         }
     }
 
-    /// A statement that sets `variable` to the value of `source`.
+    /// A statement that sets `variable` to the value of `source`, of type `Int`.
     fn let_variable(variable: usize, source: usize) -> Statement {
         Statement::Let {
             variable: VariableId(variable),
-            value: Expression::Variable(VariableId(source)),
+            value: Expression::variable(VariableId(source), Type::Int),
         }
     }
 
-    /// A statement that prints `variable`.
+    /// A statement that prints `variable`, of type `Int`.
     fn print_variable(variable: usize) -> Statement {
-        Statement::Print(Expression::Variable(VariableId(variable)))
+        Statement::Print(Expression::variable(VariableId(variable), Type::Int))
+    }
+
+    #[test]
+    fn integer_has_the_type_int() {
+        let expression = Expression::integer(1);
+        assert_eq!(expression.expression_type(), Type::Int);
+        assert_eq!(expression.kind(), &ExpressionKind::Integer(1));
+    }
+
+    #[test]
+    fn new_sim_device_has_the_type_sim_device() {
+        assert_eq!(
+            Expression::new_sim_device().expression_type(),
+            Type::SimDevice
+        );
+    }
+
+    #[test]
+    fn new_thread_has_the_type_thread_handle() {
+        assert_eq!(
+            Expression::new_thread(FunctionId(0), LocatedPlaceId(0)).expression_type(),
+            Type::ThreadHandle
+        );
+    }
+
+    #[test]
+    fn variable_read_has_the_given_type() {
+        let expression = Expression::variable(VariableId(0), Type::SimDevice);
+        assert_eq!(expression.expression_type(), Type::SimDevice);
+        assert_eq!(expression.kind(), &ExpressionKind::Variable(VariableId(0)));
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "an expression that reads a variable should have the type of this variable"
+    )]
+    fn variable_read_with_another_type_than_its_variable_panics() {
+        function(
+            vec![
+                let_integer(0, 1),
+                Statement::Print(Expression::variable(VariableId(0), Type::SimDevice)),
+            ],
+            1,
+        );
     }
 
     #[test]
@@ -407,7 +519,7 @@ mod tests {
     fn delete_of_a_variable_before_its_let_panics() {
         function(
             vec![
-                Statement::Delete(Expression::Variable(VariableId(0))),
+                Statement::Delete(Expression::variable(VariableId(0), Type::Int)),
                 let_integer(0, 1),
             ],
             1,

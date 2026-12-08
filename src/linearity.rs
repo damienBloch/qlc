@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-use crate::typed_ast::{Expression, Function, Program, Statement};
+use crate::typed_ast::{Expression, ExpressionKind, Function, Program, Statement};
 use crate::types::Kind;
 
 /// An error in the use of resources.
@@ -84,9 +84,11 @@ fn check_expression(
     function: &Function,
     is_moved: &mut [bool],
 ) -> Result<(), LinearityError> {
-    match expression {
-        Expression::Integer(_) | Expression::NewSimDevice | Expression::NewThread { .. } => Ok(()),
-        Expression::Variable(variable) => {
+    match expression.kind() {
+        ExpressionKind::Integer(_)
+        | ExpressionKind::NewSimDevice
+        | ExpressionKind::NewThread { .. } => Ok(()),
+        ExpressionKind::Variable(variable) => {
             let variable_info = function
                 .variables()
                 .get(variable.0)
@@ -132,7 +134,7 @@ mod tests {
     fn let_integer(variable: usize, value: i64) -> Statement {
         Statement::Let {
             variable: VariableId(variable),
-            value: Expression::Integer(value),
+            value: Expression::integer(value),
         }
     }
 
@@ -140,26 +142,26 @@ mod tests {
     fn let_sim_device(variable: usize) -> Statement {
         Statement::Let {
             variable: VariableId(variable),
-            value: Expression::NewSimDevice,
+            value: Expression::new_sim_device(),
         }
     }
 
-    /// A statement that sets `variable` to the value of `source`.
+    /// A statement that sets `variable` to the value of `source`, of type `SimDevice`.
     fn let_variable(variable: usize, source: usize) -> Statement {
         Statement::Let {
             variable: VariableId(variable),
-            value: Expression::Variable(VariableId(source)),
+            value: Expression::variable(VariableId(source), Type::SimDevice),
         }
     }
 
-    /// A statement that deletes `variable`.
+    /// A statement that deletes `variable`, of type `SimDevice`.
     fn delete_variable(variable: usize) -> Statement {
-        Statement::Delete(Expression::Variable(VariableId(variable)))
+        Statement::Delete(Expression::variable(VariableId(variable), Type::SimDevice))
     }
 
-    /// A statement that prints `variable`.
+    /// A statement that prints `variable`, of type `Int`.
     fn print_variable(variable: usize) -> Statement {
-        Statement::Print(Expression::Variable(VariableId(variable)))
+        Statement::Print(Expression::variable(VariableId(variable), Type::Int))
     }
 
     fn use_after_move(variable: &str) -> LinearityError {
