@@ -25,7 +25,7 @@ flowchart LR
     ast -- "resolver::resolve" --> rast
     rast -- "typechecker::check" --> tast
     tast -- "linearity::check" --> tast
-    tast -- "places::check" --> placed
+    tast -- "places::place_program" --> placed
     placed -- "projection::project" --> parts
     parts -- "interpreter::run" --> result
 ```

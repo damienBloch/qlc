@@ -55,7 +55,7 @@ pub fn run_source(source: &str, output: &mut impl Write) -> Result<(), Error> {
     let program = resolver::resolve(program).map_err(Error::Resolve)?;
     let typed_program = typechecker::check(program).map_err(Error::Type)?;
     linearity::check(&typed_program).map_err(Error::Linearity)?;
-    let placed_program = places::check(&typed_program).map_err(Error::Place)?;
+    let placed_program = places::place_program(&typed_program).map_err(Error::Place)?;
     let program = projection::project(&placed_program);
     interpreter::run(&program, output);
     Ok(())
