@@ -268,7 +268,8 @@ fn thread_on_a_place_named_host() {
 fn thread_of_a_host_function() {
     assert_error(
         &run_program("thread_of_a_host_function.ql"),
-        "a thread cannot run the part of function `work` on the host",
+        "a thread cannot run the part of function `work` on place `@host`, \
+         because the place type of `@host` is not `Thread`",
     );
 }
 
@@ -281,7 +282,17 @@ fn thread_on_a_place_of_place_type_thread() {
 fn thread_on_a_place_of_place_type_host() {
     assert_error(
         &run_program("thread_on_a_host_place.ql"),
-        "a thread cannot run the part of function `work` on the host",
+        "a thread cannot run the part of function `work` on place `@a`, \
+         because the place type of `@a` is not `Thread`",
+    );
+}
+
+#[test]
+fn thread_on_a_place_without_place_type() {
+    assert_error(
+        &run_program("thread_on_a_place_without_place_type.ql"),
+        "a thread cannot run the part of function `work` on place `@a`, \
+         because the place type of `@a` is not `Thread`",
     );
 }
 

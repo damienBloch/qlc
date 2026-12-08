@@ -1,4 +1,4 @@
-fn work@(a, b)() {
+fn work@(a: Thread, b: Thread)() {
     print(1);
 }
 

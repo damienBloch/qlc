@@ -215,7 +215,7 @@ pub enum Expression {
 pub struct LocatedPlace {
     /// The name of the place, without the `@`.
     pub name: String,
-    /// The place type of the place. `None` means any place type.
+    /// The place type of the place. `None` means that the place has no place type.
     pub place_type: Option<PlaceType>,
 }
 

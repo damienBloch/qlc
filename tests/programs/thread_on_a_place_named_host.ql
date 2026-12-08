@@ -1,4 +1,4 @@
-fn work@(host)() {
+fn work@(host: Thread)() {
     print(1);
 }
 

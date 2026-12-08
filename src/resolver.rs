@@ -9,7 +9,6 @@
 //! In a function header, `[@c]` declares generic parameters and `@(a, b)` declares
 //! the places the function runs on. Each name is declared only once in a header.
 //! A place the function runs on can have a place type: `@(a: Thread)`.
-//! A place with no place type has any place type.
 //! The place types are `Host` and `Thread`. They are built-in names, not keywords:
 //! the resolver finds them, and any other place type name is an error.
 //! A header with no `@(...)` gives one place named `host`, of place type `Host`.

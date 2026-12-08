@@ -1,4 +1,4 @@
-fn work@(a)() {}
+fn work@(a: Thread)() {}
 
 fn spawner@(a)() {
     let t = thread(work@a);

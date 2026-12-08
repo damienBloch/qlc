@@ -17,8 +17,7 @@ use crate::types::{Kind, Type};
 ///    and to a place this function is located on;
 /// 3. a function that contains an [`ExpressionKind::NewThread`] is located on exactly one place,
 ///    of place type [`PlaceType::Host`];
-/// 4. the place of each [`ExpressionKind::NewThread`] has the place type [`PlaceType::Thread`]
-///    or no place type.
+/// 4. the place of each [`ExpressionKind::NewThread`] has the place type [`PlaceType::Thread`].
 pub struct Program {
     functions: Vec<Function>,
     main: FunctionId,
@@ -277,8 +276,8 @@ fn check_thread(expression: &Expression, header: &Header, program: &Program) {
         .located_place(*place)
         .place_type;
     assert!(
-        matches!(place_type, None | Some(PlaceType::Thread)),
-        "a thread should run a part on a place of place type `Thread` or with no place type"
+        place_type == Some(PlaceType::Thread),
+        "a thread should run a part on a place of place type `Thread`"
     );
 }
 
@@ -563,7 +562,10 @@ mod tests {
     #[test]
     fn program_with_a_thread_that_follows_the_rules_is_created() {
         let main = spawner("main", vec![LocatedPlace::host()], 1);
-        let program = Program::new(vec![main, empty_function("f", None)], FunctionId(0));
+        let program = Program::new(
+            vec![main, empty_function("f", Some(PlaceType::Thread))],
+            FunctionId(0),
+        );
         assert_eq!(program.functions().len(), 2);
         assert_eq!(program.main(), FunctionId(0));
     }
@@ -587,18 +589,26 @@ mod tests {
     )]
     fn thread_created_outside_the_host_panics() {
         let main = spawner("main", vec![place("a", Some(PlaceType::Thread))], 1);
-        Program::new(vec![main, empty_function("f", None)], FunctionId(0));
+        Program::new(
+            vec![main, empty_function("f", Some(PlaceType::Thread))],
+            FunctionId(0),
+        );
     }
 
     #[test]
-    #[should_panic(
-        expected = "a thread should run a part on a place of place type `Thread` or with no place type"
-    )]
+    #[should_panic(expected = "a thread should run a part on a place of place type `Thread`")]
     fn thread_on_a_place_of_place_type_host_panics() {
         let main = spawner("main", vec![LocatedPlace::host()], 1);
         Program::new(
             vec![main, empty_function("f", Some(PlaceType::Host))],
             FunctionId(0),
         );
+    }
+
+    #[test]
+    #[should_panic(expected = "a thread should run a part on a place of place type `Thread`")]
+    fn thread_on_a_place_without_place_type_panics() {
+        let main = spawner("main", vec![LocatedPlace::host()], 1);
+        Program::new(vec![main, empty_function("f", None)], FunctionId(0));
     }
 }

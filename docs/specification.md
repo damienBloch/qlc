@@ -78,7 +78,7 @@ fn main() { ... }               // declares host; runs on host
 
 - `@(a, b)` declares the places the function **runs on**.
 - `@(a: T)` gives the place `a` the **place type** `T`.
-  A place with no `: T` has any place type.
+  A place with no `: T` has no place type.
 - The place types are `Host`, the computer that runs qlc,
   and `Thread`, a thread of this computer. Any other name is an error.
   `Host` and `Thread` are not keywords.
@@ -163,12 +163,12 @@ A **part** of a function is its code on one of the places it runs on.
   A name that the header of `f` does not declare is an error.
   It must be one of the places `f` runs on. Otherwise the program is rejected.
 - Only a function located on one place of type `Host` can create a thread.
-- `thread(f@a)` runs the part on a thread, so `a` must have the place type `Thread`
-  or no place type.
+- `thread(f@a)` runs the part on a thread, so `a` must have the place type `Thread`.
+  A place with no place type is rejected.
 - The place type `Thread` is not the type `ThreadHandle`, which is the type of the value of `thread(f@a)`.
 
 ```text
-fn work@(a)() {
+fn work@(a: Thread)() {
     print(1);
 }
 

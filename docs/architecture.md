@@ -108,7 +108,7 @@ because such a value cannot be copied to each place.
 Otherwise the place checker reports a `PlaceError::ResourceOnSeveralPlaces`.
 It also checks the two rules of threads: only a function located on one place of type `Host`
 can create a thread (`PlaceError::ThreadOutsideHost`), and the part a thread runs must be on a place
-of place type `Thread` or with no place type (`PlaceError::ThreadOnHost`).
+of place type `Thread` (`PlaceError::ThreadPlaceNotThread`).
 These two rules depend on the header of the function, not on the context.
 The second rule keeps threads out of the parts that threads run.
 The placed IR is a program whose places have been checked.

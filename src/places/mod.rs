@@ -14,8 +14,7 @@
 //!
 //! A thread runs the part of a function on one place.
 //! Only a function located on one place, of place type `Host`, can create a thread.
-//! `thread(f@a)` gives a thread to the place `a`, so `a` must accept a `Thread`:
-//! its place type is `Thread`, or it has no place type.
+//! `thread(f@a)` gives a thread to the place `a`, so the place type of `a` must be `Thread`.
 //! These two rules depend on the header of the function, not on the context.
 
 use std::fmt;
@@ -44,9 +43,9 @@ pub enum PlaceError {
     /// The function named `function` creates a thread,
     /// but it is not located on exactly one place of type `Host`.
     ThreadOutsideHost { function: String },
-    /// A thread would run the part of the function named `function` on a place
-    /// of place type `Host`, which does not accept a `Thread`.
-    ThreadOnHost { function: String },
+    /// A thread would run the part of the function named `function` on its place named `place`,
+    /// but the place type of this place is not `Thread`.
+    ThreadPlaceNotThread { function: String, place: String },
 }
 
 impl fmt::Display for PlaceError {
@@ -64,9 +63,10 @@ impl fmt::Display for PlaceError {
                 f,
                 "function `{function}` does not run on the host, so it cannot create a thread"
             ),
-            PlaceError::ThreadOnHost { function } => write!(
+            PlaceError::ThreadPlaceNotThread { function, place } => write!(
                 f,
-                "a thread cannot run the part of function `{function}` on the host"
+                "a thread cannot run the part of function `{function}` on place `@{place}`, \
+                 because the place type of `@{place}` is not `Thread`"
             ),
             PlaceError::PlaceOutsideContext { function, place } => write!(
                 f,
@@ -210,10 +210,12 @@ fn check_thread(
         });
     }
     let part_header = program.function(*part).header();
-    match part_header.located_place(*place).place_type {
-        None | Some(PlaceType::Thread) => Ok(()),
-        Some(PlaceType::Host) => Err(PlaceError::ThreadOnHost {
+    let part_place = part_header.located_place(*place);
+    match part_place.place_type {
+        Some(PlaceType::Thread) => Ok(()),
+        None | Some(PlaceType::Host) => Err(PlaceError::ThreadPlaceNotThread {
             function: part_header.name().to_string(),
+            place: part_place.name.clone(),
         }),
     }
 }
@@ -346,8 +348,14 @@ mod tests {
     }
 
     #[test]
-    fn thread_on_a_place_without_place_type_is_accepted() {
-        assert_eq!(check_thread(vec![LocatedPlace::host()], vec![a()]), Ok(()));
+    fn thread_on_a_place_without_place_type_is_an_error() {
+        assert_eq!(
+            check_thread(vec![LocatedPlace::host()], vec![a()]),
+            Err(PlaceError::ThreadPlaceNotThread {
+                function: "f".to_string(),
+                place: "a".to_string(),
+            })
+        );
     }
 
     #[test]
@@ -368,8 +376,9 @@ mod tests {
                 vec![LocatedPlace::host()],
                 vec![typed_place("h", PlaceType::Host)]
             ),
-            Err(PlaceError::ThreadOnHost {
-                function: "f".to_string()
+            Err(PlaceError::ThreadPlaceNotThread {
+                function: "f".to_string(),
+                place: "h".to_string(),
             })
         );
     }
@@ -377,15 +386,21 @@ mod tests {
     #[test]
     fn thread_created_by_a_function_on_one_place_of_place_type_host_is_accepted() {
         assert_eq!(
-            check_thread(vec![typed_place("h", PlaceType::Host)], vec![a()]),
+            check_thread(
+                vec![typed_place("h", PlaceType::Host)],
+                vec![typed_place("a", PlaceType::Thread)]
+            ),
             Ok(())
         );
     }
 
     #[test]
-    fn thread_on_a_place_named_host_without_place_type_is_accepted() {
+    fn thread_on_a_place_named_host_of_place_type_thread_is_accepted() {
         assert_eq!(
-            check_thread(vec![LocatedPlace::host()], vec![place("host")]),
+            check_thread(
+                vec![LocatedPlace::host()],
+                vec![typed_place("host", PlaceType::Thread)]
+            ),
             Ok(())
         );
     }
@@ -393,7 +408,7 @@ mod tests {
     #[test]
     fn thread_created_outside_the_host_is_an_error() {
         assert_eq!(
-            check_thread(vec![a()], vec![a()]),
+            check_thread(vec![a()], vec![typed_place("a", PlaceType::Thread)]),
             Err(PlaceError::ThreadOutsideHost {
                 function: "spawner".to_string()
             })
@@ -404,8 +419,9 @@ mod tests {
     fn thread_of_a_part_on_the_host_is_an_error() {
         assert_eq!(
             check_thread(vec![LocatedPlace::host()], vec![LocatedPlace::host()]),
-            Err(PlaceError::ThreadOnHost {
-                function: "f".to_string()
+            Err(PlaceError::ThreadPlaceNotThread {
+                function: "f".to_string(),
+                place: "host".to_string(),
             })
         );
     }
