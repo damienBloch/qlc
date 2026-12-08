@@ -13,11 +13,11 @@ use crate::types::{Kind, Type};
 /// It follows these rules:
 ///
 /// 1. the `main` function is one of the functions of the program;
-/// 2. each [`Expression::NewThread`] refers to a function of the program
+/// 2. each [`ExpressionKind::NewThread`] refers to a function of the program
 ///    and to a place this function is located on;
-/// 3. a function that contains an [`Expression::NewThread`] is located on exactly one place,
+/// 3. a function that contains an [`ExpressionKind::NewThread`] is located on exactly one place,
 ///    of place type [`PlaceType::Host`];
-/// 4. the place of each [`Expression::NewThread`] has the place type [`PlaceType::Thread`]
+/// 4. the place of each [`ExpressionKind::NewThread`] has the place type [`PlaceType::Thread`]
 ///    or no place type.
 pub struct Program {
     functions: Vec<Function>,
@@ -66,7 +66,8 @@ impl Program {
 /// 3. the places of a statement are places the function is located on;
 /// 4. a statement reads a variable only after the `let` of this variable,
 ///    and only if this `let` runs on every place of the statement;
-/// 5. a statement whose expression has a type of kind `Resource` has exactly one place.
+/// 5. a statement whose expression has a type of kind `Resource` has exactly one place;
+/// 6. each expression that reads a variable has the type of this variable.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Function {
     header: Header,
@@ -136,8 +137,64 @@ pub enum StatementKind {
     },
 }
 
+/// An expression and its type.
+///
+/// The type follows from the kind of the expression:
+///
+/// - an [`ExpressionKind::Integer`] has the type `Int`;
+/// - an [`ExpressionKind::NewSimDevice`] has the type `SimDevice`;
+/// - an [`ExpressionKind::NewThread`] has the type `ThreadHandle`;
+/// - an [`ExpressionKind::Variable`] has the type of its variable.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Expression {
+pub struct Expression {
+    kind: ExpressionKind,
+    expression_type: Type,
+}
+
+impl Expression {
+    /// An integer literal, such as `42`.
+    pub fn integer(value: i64) -> Self {
+        Expression {
+            kind: ExpressionKind::Integer(value),
+            expression_type: Type::Int,
+        }
+    }
+
+    /// The value of `variable`, whose type is `variable_type`.
+    pub fn variable(variable: VariableId, variable_type: Type) -> Self {
+        Expression {
+            kind: ExpressionKind::Variable(variable),
+            expression_type: variable_type,
+        }
+    }
+
+    /// An expression that creates a simulated device.
+    pub fn new_sim_device() -> Self {
+        Expression {
+            kind: ExpressionKind::NewSimDevice,
+            expression_type: Type::SimDevice,
+        }
+    }
+
+    /// An expression that creates a thread that runs the part of `function` on `place`.
+    pub fn new_thread(function: FunctionId, place: LocatedPlaceId) -> Self {
+        Expression {
+            kind: ExpressionKind::NewThread { function, place },
+            expression_type: Type::ThreadHandle,
+        }
+    }
+
+    pub fn kind(&self) -> &ExpressionKind {
+        &self.kind
+    }
+
+    pub fn expression_type(&self) -> Type {
+        self.expression_type
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ExpressionKind {
     /// An integer literal, such as `42`.
     Integer(i64),
     /// The value of a variable.
@@ -176,12 +233,12 @@ fn check_body(header: &Header, body: &[Statement], variables: &[Variable]) {
             StatementKind::Print(value)
             | StatementKind::Delete(value)
             | StatementKind::Join(value) => {
-                check_variables_read(value, &statement.places, &let_places);
-                check_resource(value, &statement.places, variables);
+                check_variables_read(value, &statement.places, &let_places, variables);
+                check_resource(value, &statement.places);
             }
             StatementKind::Let { variable, value } => {
-                check_variables_read(value, &statement.places, &let_places);
-                check_resource(value, &statement.places, variables);
+                check_variables_read(value, &statement.places, &let_places, variables);
+                check_resource(value, &statement.places);
                 let places = let_places.get_mut(variable.0).expect(VARIABLE_ID_IN_RANGE);
                 assert!(
                     places.is_none(),
@@ -200,10 +257,10 @@ fn check_body(header: &Header, body: &[Statement], variables: &[Variable]) {
 /// Panics if `expression` creates a thread that does not follow the rules of [`Program`].
 /// `header` is the header of the function that contains `expression`.
 fn check_thread(expression: &Expression, header: &Header, program: &Program) {
-    let Expression::NewThread {
+    let ExpressionKind::NewThread {
         function: part,
         place,
-    } = expression
+    } = expression.kind()
     else {
         return;
     };
@@ -234,17 +291,22 @@ fn check_statement_places(places: &PlaceSet, header: &Header) {
     }
 }
 
-/// Panics if `expression` reads a variable that is not set on each of `places`.
+/// Panics if `expression` reads a variable that is not set on each of `places`,
+/// or if its type is not the type of the variable it reads.
 /// `places` are the places of the statement that contains `expression`.
 /// `let_places` are the places of the `let` of each variable, or `None` before its `let`.
+/// `variables` are the variables of the function, indexed by their id.
 fn check_variables_read(
     expression: &Expression,
     places: &PlaceSet,
     let_places: &[Option<&PlaceSet>],
+    variables: &[Variable],
 ) {
-    match expression {
-        Expression::Integer(_) | Expression::NewSimDevice | Expression::NewThread { .. } => {}
-        Expression::Variable(variable) => {
+    match expression.kind() {
+        ExpressionKind::Integer(_)
+        | ExpressionKind::NewSimDevice
+        | ExpressionKind::NewThread { .. } => {}
+        ExpressionKind::Variable(variable) => {
             let set_on = let_places
                 .get(variable.0)
                 .expect(VARIABLE_ID_IN_RANGE)
@@ -253,33 +315,22 @@ fn check_variables_read(
                 places.is_subset(set_on),
                 "a variable should be set on every place of a statement that reads it"
             );
+            assert_eq!(
+                expression.expression_type(),
+                variables[variable.0].variable_type,
+                "an expression that reads a variable should have the type of this variable"
+            );
         }
     }
 }
 
 /// Panics if `expression` has a type of kind `Resource` and `places` has several places.
 /// `places` are the places of the statement that contains `expression`.
-/// `variables` are the variables of the function.
-fn check_resource(expression: &Expression, places: &PlaceSet, variables: &[Variable]) {
+fn check_resource(expression: &Expression, places: &PlaceSet) {
     assert!(
-        places.len() == 1 || expression_type(expression, variables).kind() != Kind::Resource,
+        places.len() == 1 || expression.expression_type().kind() != Kind::Resource,
         "a statement with a value of kind `Resource` should have exactly one place"
     );
-}
-
-/// The type of `expression`. `variables` are the variables of the function.
-fn expression_type(expression: &Expression, variables: &[Variable]) -> Type {
-    match expression {
-        Expression::Integer(_) => Type::Int,
-        Expression::NewSimDevice => Type::SimDevice,
-        Expression::NewThread { .. } => Type::ThreadHandle,
-        Expression::Variable(variable) => {
-            variables
-                .get(variable.0)
-                .expect(VARIABLE_ID_IN_RANGE)
-                .variable_type
-        }
-    }
 }
 
 const VARIABLE_ID_IN_RANGE: &str = "variable id should be smaller than the number of variables";
@@ -337,22 +388,70 @@ mod tests {
         }
     }
 
-    /// A statement kind that prints `variable`.
+    /// A statement kind that prints `variable`, of type `Int`.
     fn print_variable(variable: usize) -> StatementKind {
-        StatementKind::Print(Expression::Variable(VariableId(variable)))
+        StatementKind::Print(Expression::variable(VariableId(variable), Type::Int))
     }
 
     /// A statement kind that prints the integer `value`.
     fn print(value: i64) -> StatementKind {
-        StatementKind::Print(Expression::Integer(value))
+        StatementKind::Print(Expression::integer(value))
+    }
+
+    #[test]
+    fn integer_has_the_type_int() {
+        let expression = Expression::integer(1);
+        assert_eq!(expression.expression_type(), Type::Int);
+        assert_eq!(expression.kind(), &ExpressionKind::Integer(1));
+    }
+
+    #[test]
+    fn new_sim_device_has_the_type_sim_device() {
+        assert_eq!(
+            Expression::new_sim_device().expression_type(),
+            Type::SimDevice
+        );
+    }
+
+    #[test]
+    fn new_thread_has_the_type_thread_handle() {
+        assert_eq!(
+            Expression::new_thread(FunctionId(0), LocatedPlaceId(0)).expression_type(),
+            Type::ThreadHandle
+        );
+    }
+
+    #[test]
+    fn variable_read_has_the_given_type() {
+        let expression = Expression::variable(VariableId(0), Type::SimDevice);
+        assert_eq!(expression.expression_type(), Type::SimDevice);
+        assert_eq!(expression.kind(), &ExpressionKind::Variable(VariableId(0)));
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "an expression that reads a variable should have the type of this variable"
+    )]
+    fn variable_read_with_another_type_than_its_variable_panics() {
+        let body = vec![
+            on(&[0], let_kind(0, Expression::integer(1))),
+            on(
+                &[0],
+                StatementKind::Print(Expression::variable(VariableId(0), Type::SimDevice)),
+            ),
+        ];
+        function(&["a"], body, &[Type::Int]);
     }
 
     #[test]
     fn function_that_follows_the_rules_is_created() {
         let body = vec![
-            on(&[0, 1], let_kind(0, Expression::Integer(1))),
+            on(&[0, 1], let_kind(0, Expression::integer(1))),
             on(&[1], print_variable(0)),
-            on(&[0], let_kind(1, Expression::Variable(VariableId(0)))),
+            on(
+                &[0],
+                let_kind(1, Expression::variable(VariableId(0), Type::Int)),
+            ),
             on(&[0], print_variable(1)),
         ];
         let function = function(&["a", "b"], body, &[Type::Int, Type::Int]);
@@ -370,8 +469,8 @@ mod tests {
     #[should_panic(expected = "each variable should be set by only one `let`")]
     fn variable_set_twice_panics() {
         let body = vec![
-            on(&[0], let_kind(0, Expression::Integer(1))),
-            on(&[0], let_kind(0, Expression::Integer(2))),
+            on(&[0], let_kind(0, Expression::integer(1))),
+            on(&[0], let_kind(0, Expression::integer(2))),
         ];
         function(&["a"], body, &[Type::Int]);
     }
@@ -395,7 +494,7 @@ mod tests {
     fn variable_read_before_its_let_panics() {
         let body = vec![
             on(&[0], print_variable(0)),
-            on(&[0], let_kind(0, Expression::Integer(1))),
+            on(&[0], let_kind(0, Expression::integer(1))),
         ];
         function(&["a"], body, &[Type::Int]);
     }
@@ -406,7 +505,7 @@ mod tests {
     )]
     fn variable_read_on_a_place_where_its_let_did_not_run_panics() {
         let body = vec![
-            on(&[0], let_kind(0, Expression::Integer(1))),
+            on(&[0], let_kind(0, Expression::integer(1))),
             on(&[0, 1], print_variable(0)),
         ];
         function(&["a", "b"], body, &[Type::Int]);
@@ -418,10 +517,10 @@ mod tests {
     )]
     fn sim_device_in_a_statement_on_two_places_panics() {
         let body = vec![
-            on(&[0, 1], let_kind(0, Expression::NewSimDevice)),
+            on(&[0, 1], let_kind(0, Expression::new_sim_device())),
             on(
                 &[0, 1],
-                StatementKind::Delete(Expression::Variable(VariableId(0))),
+                StatementKind::Delete(Expression::variable(VariableId(0), Type::SimDevice)),
             ),
         ];
         function(&["a", "b"], body, &[Type::SimDevice]);
@@ -430,10 +529,10 @@ mod tests {
     #[test]
     fn sim_device_in_statements_on_one_place_is_accepted() {
         let body = vec![
-            on(&[1], let_kind(0, Expression::NewSimDevice)),
+            on(&[1], let_kind(0, Expression::new_sim_device())),
             on(
                 &[1],
-                StatementKind::Delete(Expression::Variable(VariableId(0))),
+                StatementKind::Delete(Expression::variable(VariableId(0), Type::SimDevice)),
             ),
         ];
         assert_eq!(
@@ -445,10 +544,7 @@ mod tests {
     /// A function named `name` located on `located_on`, whose body creates a thread
     /// of the part of the function `part_function` on its first place, and joins it.
     fn spawner(name: &str, located_on: Vec<LocatedPlace>, part_function: usize) -> Function {
-        let thread = Expression::NewThread {
-            function: FunctionId(part_function),
-            place: LocatedPlaceId(0),
-        };
+        let thread = Expression::new_thread(FunctionId(part_function), LocatedPlaceId(0));
         function_with(
             Header::new(name.to_string(), vec![], located_on),
             vec![on(&[0], StatementKind::Join(thread))],

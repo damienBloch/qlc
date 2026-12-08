@@ -5,7 +5,9 @@
 //! even if some of these variables are set only in the parts on other places.
 
 use crate::parts_ir::{self, Part};
-use crate::placed_ir::{Expression, Function, LocatedPlaceId, Program, Statement, StatementKind};
+use crate::placed_ir::{
+    Expression, ExpressionKind, Function, LocatedPlaceId, Program, Statement, StatementKind,
+};
 
 /// Returns `program` with each function split into parts.
 pub fn project(program: &Program) -> parts_ir::Program {
@@ -54,11 +56,11 @@ fn project_statements(
 }
 
 fn project_expression(expression: &Expression) -> parts_ir::Expression {
-    match expression {
-        Expression::Integer(value) => parts_ir::Expression::Integer(*value),
-        Expression::Variable(variable) => parts_ir::Expression::Variable(*variable),
-        Expression::NewSimDevice => parts_ir::Expression::NewSimDevice,
-        Expression::NewThread { function, place } => parts_ir::Expression::NewThread {
+    match expression.kind() {
+        ExpressionKind::Integer(value) => parts_ir::Expression::Integer(*value),
+        ExpressionKind::Variable(variable) => parts_ir::Expression::Variable(*variable),
+        ExpressionKind::NewSimDevice => parts_ir::Expression::NewSimDevice,
+        ExpressionKind::NewThread { function, place } => parts_ir::Expression::NewThread {
             function: *function,
             place: *place,
         },
@@ -106,7 +108,7 @@ mod tests {
     fn let_integer(value: i64) -> StatementKind {
         StatementKind::Let {
             variable: VariableId(0),
-            value: Expression::Integer(value),
+            value: Expression::integer(value),
         }
     }
 
@@ -134,7 +136,7 @@ mod tests {
             on(&[0], let_integer(1)),
             on(
                 &[0],
-                StatementKind::Print(Expression::Variable(VariableId(0))),
+                StatementKind::Print(Expression::variable(VariableId(0), Type::Int)),
             ),
         ];
         let program = Program::new(vec![host_function("main", body)], FunctionId(0));
@@ -169,7 +171,7 @@ mod tests {
 
     /// A statement kind that prints the integer `value`.
     fn print(value: i64) -> StatementKind {
-        StatementKind::Print(Expression::Integer(value))
+        StatementKind::Print(Expression::integer(value))
     }
 
     /// The projection of a `print(value)` statement.

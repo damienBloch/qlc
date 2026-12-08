@@ -113,6 +113,7 @@ These two rules depend on the header of the function, not on the context.
 The second rule keeps threads out of the parts that threads run.
 The placed IR is a program whose places have been checked.
 In the placed IR, each statement has the places that run it, as a `PlaceSet`, and there are no blocks.
+Each expression of the placed IR has its type, as in the typed AST.
 A statement in a block gets the places of the block.
 
 The projection splits each function into **parts**, one for each place the function runs on.

@@ -160,13 +160,14 @@ fn check_expression(
     check_thread(expression, function, program)?;
     check_resource(expression, context, function)?;
     Ok(match expression.kind() {
-        ExpressionKind::Integer(value) => placed_ir::Expression::Integer(*value),
-        ExpressionKind::Variable(variable) => placed_ir::Expression::Variable(*variable),
-        ExpressionKind::NewSimDevice => placed_ir::Expression::NewSimDevice,
-        ExpressionKind::NewThread { function, place } => placed_ir::Expression::NewThread {
-            function: *function,
-            place: *place,
-        },
+        ExpressionKind::Integer(value) => placed_ir::Expression::integer(*value),
+        ExpressionKind::Variable(variable) => {
+            placed_ir::Expression::variable(*variable, expression.expression_type())
+        }
+        ExpressionKind::NewSimDevice => placed_ir::Expression::new_sim_device(),
+        ExpressionKind::NewThread { function, place } => {
+            placed_ir::Expression::new_thread(*function, *place)
+        }
     })
 }
 
@@ -539,7 +540,7 @@ mod tests {
         placed_ir::Statement {
             places: PlaceSet::new(places.iter().map(|&place| LocatedPlaceId(place)))
                 .expect("the places of a test should be a valid place set"),
-            kind: placed_ir::StatementKind::Print(placed_ir::Expression::Integer(value)),
+            kind: placed_ir::StatementKind::Print(placed_ir::Expression::integer(value)),
         }
     }
 
